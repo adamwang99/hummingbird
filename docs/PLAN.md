@@ -64,3 +64,30 @@ code, no ads, no account. Separate from Adam TTS.
 - A real signing key made with the owner; never in the repository.
 - Prove an upgrade 1.0.0 -> 1.0.1 on the real channel.
 - Commits use the GitHub noreply address for author and committer.
+
+## Order of work for the trial
+
+1. Engine. Prove its sound matches onnxruntime: reference
+   `D:\ChickenTTS-rs\bench\chotu\ra\ref0.f32` (float32, 24 kHz, 68700 samples,
+   first text in `tests/pronunciation.json`, Michael, no style), made by `ref.py`
+   there with the Python in `moi-truong`.
+2. Normal and Whisper, speed, sentence splitting, WAV, test command line.
+3. Window, playback, single instance, icon.
+4. Self-update with a throwaway key and a local feed: a real 1.0.0 to 1.0.1 swap
+   that keeps settings and text; bad signature refused; older version refused;
+   nothing fetched when switched off.
+5. Tests, a screenshot looked at, measured size, start time, first sound, speed.
+
+Done: one exe in `ban-thu\` (gitignored), checks reported with real numbers, work
+committed and pushed to the private repository.
+
+## Rules while working
+
+- Libraries approved by the owner: running the model, English pronunciation, the
+  Windows interface, signature checking. Ask before any other; explain a
+  build-only one for the icon.
+- Never open the app on the owner's desktop in tests: use an invisible desktop as
+  `D:\ChickenTTS-rs\bench\hidden.py` does, capture with PrintWindow, stay silent.
+  Stop only programs you started.
+- Do not change Adam TTS (`D:\ChickenTTS-rs`, `D:\ChickenTTS-nghe-thu`) or its keys.
+- Check author and committer before each push.
