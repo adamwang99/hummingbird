@@ -18,6 +18,33 @@ path = "src/main.rs"
 rten = { version = "0.28", default-features = false, features = ["onnx_format", "contrib"] }
 rten-tensor = "0.28"
 uccharan = { version = "1.2", default-features = false, features = ["embed-en-us"] }
+# Checks the signature of an update.
+ed25519-compact = { version = "2", default-features = false }
+
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+# Build only: puts the icon, version and manifest into the exe.
+embed-resource = "3"
 
 [profile.release]
 opt-level = 3
@@ -25,3 +52,18 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Small rather than fast where speed does not matter: everything but the maths.
+[profile.release.package]
+uccharan = { opt-level = "z" }
+rten-onnx = { opt-level = "z" }
+rten-shape-inference = { opt-level = "z" }
+ed25519-compact = { opt-level = "z" }
+hummingbird = { opt-level = "s" }
+
+# Same speed-relevant settings, quicker to build: for working on the program.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

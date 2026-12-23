@@ -1,0 +1,128 @@
+//! Settings and the last text, kept in `%APPDATA%\Hummingbird`.
+
+use crate::engine::{Style, Voice, MAX_SPEED, MIN_SPEED};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const SETTINGS_FILE: &str = "settings.txt";
+const TEXT_FILE: &str = "text.txt";
+const FIRST_TEXT: &str =
+    "Hello! I am Hummingbird. Type or paste some English text here, and I will read it aloud.";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub voice: Voice,
+    pub style: Style,
+    pub auto_update: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            voice: Voice::Michael,
+            style: Style::default(),
+            auto_update: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Unknown or damaged lines are ignored, so any version can read any file.
+    fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match (key.trim(), value.trim()) {
+                ("voice", "heart") => s.voice = Voice::Heart,
+                ("whisper", v) => s.style.whisper = v == "1",
+                ("speed", v) => {
+                    if let Ok(speed) = v.parse::<f32>() {
+                        if speed.is_finite() {
+                            s.style.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
+                        }
+                    }
+                }
+                ("auto_update", v) => s.auto_update = v != "0",
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn format(&self) -> String {
+        format!(
+            "voice={}\nwhisper={}\nspeed={:.1}\nauto_update={}\n",
+            match self.voice {
+                Voice::Michael => "michael",
+                Voice::Heart => "heart",
+            },
+            self.style.whisper as u8,
+            self.style.speed,
+            self.auto_update as u8
+        )
+    }
+}
+
+/// The folder that holds the settings. `HUMMINGBIRD_DATA` overrides it for tests.
+pub fn folder() -> PathBuf {
+    if let Some(dir) = std::env::var_os("HUMMINGBIRD_DATA") {
+        return dir.into();
+    }
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Hummingbird")
+}
+
+pub fn load(folder: &Path) -> (Settings, String) {
+    let settings = fs::read(folder.join(SETTINGS_FILE))
+        .map(|b| Settings::parse(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default();
+    let text = fs::read(folder.join(TEXT_FILE))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_else(|_| FIRST_TEXT.to_string());
+    (settings, text)
+}
+
+pub fn save(folder: &Path, settings: &Settings, text: &str) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    replace(&folder.join(SETTINGS_FILE), settings.format().as_bytes())?;
+    replace(&folder.join(TEXT_FILE), text.as_bytes())
+}
+
+/// Writes a new file and then swaps it in, so a crash never leaves half a file.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, bytes)?;
+    fs::rename(&temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_settings_and_text_come_back() {
+        let dir = std::env::temp_dir().join(format!("hummingbird-test-{}", std::process::id()));
+        assert_eq!(load(&dir), (Settings::default(), FIRST_TEXT.to_string()));
+        let settings = Settings {
+            voice: Voice::Heart,
+            style: Style {
+                whisper: true,
+                speed: 1.3,
+            },
+            auto_update: false,
+        };
+        save(&dir, &settings, "Line one\r\nLine “two”").unwrap();
+        assert_eq!(load(&dir), (settings, "Line one\r\nLine “two”".to_string()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_fall_back() {
+        let s = Settings::parse("speed=NaN\nvoice=nobody\nrubbish\nspeed=99\nfuture=1");
+        assert_eq!(s.voice, Voice::Michael);
+        assert_eq!(s.style.speed, MAX_SPEED);
+        assert_eq!(Settings::parse("speed=abc").style.speed, 1.0);
+    }
+}
