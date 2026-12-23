@@ -28,15 +28,47 @@ const WHISPER_SPEED: f32 = 0.9;
 /// Whisper comes out about 8 dB quieter than the normal voice.
 const WHISPER_GAIN: f32 = 2.5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The voices the owner picked by ear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Voice {
+    #[default]
+    Fenrir,
+    Bella,
+    Adam,
     Michael,
     Heart,
 }
 
 impl Voice {
+    /// In the order they are shown.
+    pub const ALL: [Voice; 5] = [
+        Voice::Fenrir,
+        Voice::Bella,
+        Voice::Adam,
+        Voice::Michael,
+        Voice::Heart,
+    ];
+
+    /// The name in the settings file and on the command line.
+    pub fn key(self) -> &'static str {
+        match self {
+            Voice::Fenrir => "fenrir",
+            Voice::Bella => "bella",
+            Voice::Adam => "adam",
+            Voice::Michael => "michael",
+            Voice::Heart => "heart",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.key() == key)
+    }
+
     fn vector(self) -> Vec<f32> {
         let bytes: &[u8] = match self {
+            Voice::Fenrir => include_bytes!("../assets/fenrir.bin"),
+            Voice::Bella => include_bytes!("../assets/bella.bin"),
+            Voice::Adam => include_bytes!("../assets/adam.bin"),
             Voice::Michael => include_bytes!("../assets/michael.bin"),
             Voice::Heart => include_bytes!("../assets/heart.bin"),
         };

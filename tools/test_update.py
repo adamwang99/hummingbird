@@ -19,7 +19,7 @@ PORT = 8765
 
 def case(name, folder):
     """Runs in its own process, because a desktop belongs to a thread."""
-    from hidden_window import AUTO_UPDATE, EDIT, FASTER, HEART, OPTIONS, SPEED_TEXT, UPDATE_TEXT, App, ABOUT
+    from hidden_window import AUTO_UPDATE, BELLA, EDIT, FASTER, SPEED_TEXT, UPDATE_TEXT, App, ABOUT
 
     exe, data = folder / "Hummingbird.exe", folder / "data"
     old = exe.read_bytes()
@@ -29,7 +29,7 @@ def case(name, folder):
         (data / "settings.txt").write_text("auto_update=0\n")
     with App(exe, data) as app:
         app.type("My own text stays.")
-        app.click(HEART)
+        app.choose_voice(BELLA)
         app.click(FASTER)
         assert "1.0.0" in app.text(ABOUT)
         if name == "good":
@@ -52,7 +52,7 @@ def case(name, folder):
     with App(exe, data) as app:
         assert "1.0.1" in app.text(ABOUT)
         assert app.text(EDIT) == "My own text stays."
-        assert app.checked(HEART) and app.text(SPEED_TEXT) == "1,1×"
+        assert app.voice() == BELLA and app.text(SPEED_TEXT) == "1,1×"
         assert beside() == ["Hummingbird.exe"], beside()
         app.close()
 

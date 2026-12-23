@@ -210,6 +210,29 @@ impl Painter {
         GdipDeleteGraphics(graphics);
     }
 
+    /// The closed voice list: a box like the buttons, with an arrow.
+    pub unsafe fn voice_box(&self, dc: HDC, area: &RECT, label: &str, focused: bool) {
+        self.buffered(dc, area, |dc| {
+            FillRect(dc, area, self.background);
+            self.round(dc, area, 8, WHITE, if focused { GOLD } else { BORDER });
+            let mut r = *area;
+            r.left += self.px(12);
+            r.right -= self.px(30);
+            self.text(dc, &mut r, label, self.button_font, NAVY, DT_LEFT);
+            let mut graphics = null_mut();
+            let mut pen = null_mut();
+            GdipCreateFromHDC(dc, &mut graphics);
+            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+            GdipCreatePen1(argb(NAVY), self.px(2) as f32 * 0.8, UnitPixel, &mut pen);
+            let (x, y) = (area.right - self.px(18), (area.top + area.bottom) / 2);
+            let (w, h) = (self.px(5), self.px(2));
+            GdipDrawLineI(graphics, pen, x - w, y - h, x, y + w - h);
+            GdipDrawLineI(graphics, pen, x, y + w - h, x + w, y - h);
+            GdipDeletePen(pen);
+            GdipDeleteGraphics(graphics);
+        });
+    }
+
     pub unsafe fn button(&self, draw: &NMCUSTOMDRAW, look: Look, label: &str) {
         let is = |state: u32| draw.uItemState & state != 0;
         let off = is(CDIS_DISABLED);

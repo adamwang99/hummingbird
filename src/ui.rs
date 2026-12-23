@@ -20,6 +20,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use worker::{Event, Job, Worker};
 
@@ -29,20 +30,19 @@ const TITLE: &str = "Hummingbird";
 const ICON: usize = 1;
 
 const EDIT: usize = 100;
-const MICHAEL: usize = 101;
-const HEART: usize = 102;
-const NORMAL: usize = 103;
-const WHISPER: usize = 104;
-const SLOWER: usize = 105;
-const FASTER: usize = 106;
-const READ: usize = 107;
-const SAVE: usize = 108;
-const OPTIONS: usize = 109;
-const AUTO_UPDATE: usize = 110;
-const SPEED_TEXT: usize = 111;
-const STATUS: usize = 112;
-const ABOUT: usize = 113;
-const UPDATE_TEXT: usize = 114;
+const VOICE: usize = 101;
+const NORMAL: usize = 102;
+const WHISPER: usize = 103;
+const SLOWER: usize = 104;
+const FASTER: usize = 105;
+const READ: usize = 106;
+const SAVE: usize = 107;
+const OPTIONS: usize = 108;
+const AUTO_UPDATE: usize = 109;
+const SPEED_TEXT: usize = 110;
+const STATUS: usize = 111;
+const ABOUT: usize = 112;
+const UPDATE_TEXT: usize = 113;
 
 const UPDATE_TIMER: usize = 1;
 const FIRST_CHECK_MS: u32 = 10_000;
@@ -143,6 +143,8 @@ pub fn run() -> Result<(), String> {
         };
         app.create_controls(&text);
         SetWindowLongPtrW(window, GWLP_USERDATA, &app as *const App as isize);
+        let data = &app as *const App as usize;
+        SetWindowSubclass(app.control(VOICE), Some(voice_list_proc), 1, data);
         app.painter.borrow_mut().set_dpi(first_dpi(window));
         app.apply_fonts();
         app.size_window(620, 460);
@@ -195,6 +197,52 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+/// The voice list works as Windows made it; only its closed box is drawn here.
+unsafe extern "system" fn voice_list_proc(
+    list: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    app: usize,
+) -> LRESULT {
+    let app = &*(app as *const App);
+    match message {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(list, &mut ps);
+            app.draw_voice_box(list, dc);
+            EndPaint(list, &ps);
+            0
+        }
+        WM_PRINTCLIENT => {
+            app.draw_voice_box(list, wparam as HDC);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        _ => {
+            let result = DefSubclassProc(list, message, wparam, lparam);
+            // The list sometimes draws itself outside WM_PAINT: draw over it.
+            if matches!(
+                message,
+                WM_SETFOCUS
+                    | WM_KILLFOCUS
+                    | WM_KEYDOWN
+                    | WM_LBUTTONDOWN
+                    | WM_LBUTTONUP
+                    | WM_MOUSEWHEEL
+                    | WM_MOUSELEAVE
+                    | WM_COMMAND
+                    | CB_SETCURSEL
+                    | CB_SHOWDROPDOWN
+            ) {
+                InvalidateRect(list, null(), 0);
+            }
+            result
+        }
+    }
+}
+
 impl App {
     unsafe fn control(&self, id: usize) -> HWND {
         GetDlgItem(self.window, id as i32)
@@ -222,11 +270,15 @@ impl App {
         SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
         let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
         SetWindowTextW(edit, wide(&text).as_ptr());
+        let list = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32;
+        let voices = add(VOICE, "COMBOBOX", "", list);
+        for voice in Voice::ALL {
+            let label = wide(voice_label(voice));
+            SendMessageW(voices, CB_ADDSTRING, 0, label.as_ptr() as isize);
+        }
         // Real radio buttons: arrow keys work and screen readers say which is on.
         let first = WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON as u32;
         let other = BS_AUTORADIOBUTTON as u32;
-        add(MICHAEL, "BUTTON", "Michael", first);
-        add(HEART, "BUTTON", "Heart", other);
         add(NORMAL, "BUTTON", "Bình thường", first);
         add(WHISPER, "BUTTON", "Thì thầm", other);
         let push = WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON as u32;
@@ -247,9 +299,9 @@ impl App {
         add(ABOUT, "STATIC", &about, 0);
 
         let s = self.settings.borrow();
-        let voice = if s.voice == Voice::Heart { HEART } else { MICHAEL };
+        let voice = Voice::ALL.iter().position(|v| *v == s.voice);
+        SendMessageW(voices, CB_SETCURSEL, voice.unwrap_or(0), 0);
         let style = if s.style.whisper { WHISPER } else { NORMAL };
-        CheckRadioButton(self.window, MICHAEL as i32, HEART as i32, voice as i32);
         CheckRadioButton(self.window, NORMAL as i32, WHISPER as i32, style as i32);
         CheckDlgButton(self.window, AUTO_UPDATE as i32, s.auto_update as u32);
         if !update::is_available() {
@@ -346,14 +398,20 @@ impl App {
         let mut x = card.left;
         let mut y = card.bottom + px(16);
         for (id, width, gap) in [
-            (MICHAEL, 78, 6),
-            (HEART, 70, 20),
+            (VOICE, 154, 20),
             (NORMAL, 102, 6),
             (WHISPER, 86, 20),
             (SLOWER, 34, 0),
             (SPEED_TEXT, 46, 0),
             (FASTER, 34, 0),
         ] {
+            if id == VOICE {
+                // The list sets its own height from the height of its text line.
+                let frame = 2 * GetSystemMetricsForDpi(SM_CYFIXEDFRAME, painter.dpi());
+                let line = (px(34) - frame) as isize;
+                SendMessageW(self.control(id), CB_SETITEMHEIGHT, usize::MAX, line);
+                SendMessageW(self.control(id), CB_SETITEMHEIGHT, 0, px(28) as isize);
+            }
             place(id, x, y, px(width), px(34));
             x += px(width + gap);
         }
@@ -395,6 +453,10 @@ impl App {
                 if !self.busy.get() {
                     self.read();
                 }
+            }
+            // An open list closes itself.
+            VK_ESCAPE if SendMessageW(self.control(VOICE), CB_GETDROPPEDSTATE, 0, 0) != 0 => {
+                return false;
             }
             VK_ESCAPE => {
                 if self.busy.get() {
@@ -537,12 +599,17 @@ impl App {
             }
             return;
         }
-        if code != BN_CLICKED {
+        if id == VOICE && code == CBN_SELCHANGE {
+            let chosen = SendMessageW(self.control(VOICE), CB_GETCURSEL, 0, 0);
+            if let Some(voice) = Voice::ALL.get(chosen as usize) {
+                self.change(|s| s.voice = *voice);
+            }
+            return;
+        }
+        if id == VOICE || code != BN_CLICKED {
             return;
         }
         match id {
-            MICHAEL => self.change(|s| s.voice = Voice::Michael),
-            HEART => self.change(|s| s.voice = Voice::Heart),
             NORMAL => self.change(|s| s.style.whisper = false),
             WHISPER => self.change(|s| s.style.whisper = true),
             SLOWER | FASTER => {
@@ -782,6 +849,15 @@ impl App {
         });
     }
 
+    unsafe fn draw_voice_box(&self, list: HWND, dc: HDC) {
+        let mut area: RECT = std::mem::zeroed();
+        GetClientRect(list, &mut area);
+        let chosen = SendMessageW(list, CB_GETCURSEL, 0, 0);
+        let label = Voice::ALL.get(chosen as usize).map_or("", |v| voice_label(*v));
+        let focused = GetFocus() == list;
+        self.painter.borrow().voice_box(dc, &area, label, focused);
+    }
+
     unsafe fn draw_button(&self, id: usize, draw: &NMCUSTOMDRAW) {
         let button = draw.hdr.hwndFrom;
         let on = SendMessageW(button, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
@@ -790,7 +866,7 @@ impl App {
         let name = String::from_utf16_lossy(&buffer[..length]);
         let (look, label) = match id {
             READ => (Look::Main, name.as_str()),
-            MICHAEL | HEART | NORMAL | WHISPER if on => (Look::Chosen, name.as_str()),
+            NORMAL | WHISPER if on => (Look::Chosen, name.as_str()),
             SLOWER => (Look::Plain, "−"),
             FASTER => (Look::Plain, "+"),
             AUTO_UPDATE => (Look::Check(on), name.as_str()),
@@ -808,6 +884,16 @@ fn post<T: Send>(window: isize, message: u32, value: T) {
         if PostMessageW(window as HWND, message, 0, pointer as isize) == 0 {
             drop(Box::from_raw(pointer));
         }
+    }
+}
+
+fn voice_label(voice: Voice) -> &'static str {
+    match voice {
+        Voice::Fenrir => "Fenrir (nam)",
+        Voice::Bella => "Bella (nữ)",
+        Voice::Adam => "Adam (nam)",
+        Voice::Michael => "Michael (nam)",
+        Voice::Heart => "Heart (nữ)",
     }
 }
 

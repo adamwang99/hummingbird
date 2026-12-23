@@ -20,7 +20,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            voice: Voice::Michael,
+            voice: Voice::default(),
             style: Style::default(),
             auto_update: true,
         }
@@ -36,7 +36,7 @@ impl Settings {
                 continue;
             };
             match (key.trim(), value.trim()) {
-                ("voice", "heart") => s.voice = Voice::Heart,
+                ("voice", v) => s.voice = Voice::from_key(v).unwrap_or_default(),
                 ("whisper", v) => s.style.whisper = v == "1",
                 ("speed", v) => {
                     if let Ok(speed) = v.parse::<f32>() {
@@ -55,10 +55,7 @@ impl Settings {
     fn format(&self) -> String {
         format!(
             "voice={}\nwhisper={}\nspeed={:.1}\nauto_update={}\n",
-            match self.voice {
-                Voice::Michael => "michael",
-                Voice::Heart => "heart",
-            },
+            self.voice.key(),
             self.style.whisper as u8,
             self.style.speed,
             self.auto_update as u8
@@ -121,7 +118,11 @@ mod tests {
     #[test]
     fn damaged_settings_fall_back() {
         let s = Settings::parse("speed=NaN\nvoice=nobody\nrubbish\nspeed=99\nfuture=1");
-        assert_eq!(s.voice, Voice::Michael);
+        assert_eq!(s.voice, Voice::default());
+        for voice in Voice::ALL {
+            let line = format!("voice={}", voice.key());
+            assert_eq!(Settings::parse(&line).voice, voice);
+        }
         assert_eq!(s.style.speed, MAX_SPEED);
         assert_eq!(Settings::parse("speed=abc").style.speed, 1.0);
     }

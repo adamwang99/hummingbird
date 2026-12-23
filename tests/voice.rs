@@ -87,6 +87,19 @@ fn whisper_and_speed_change_the_sound_as_intended() {
 }
 
 #[test]
+fn every_voice_reads_and_sounds_different() {
+    let engine = Engine::new(Style::default()).unwrap();
+    let sounds = Voice::ALL.map(|v| engine.render("Good morning.", v).unwrap());
+    for (i, sound) in sounds.iter().enumerate() {
+        let seconds = sound.len() as f32 / SAMPLE_RATE as f32;
+        let loudest = sound.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!((0.4..2.5).contains(&seconds), "{seconds} s");
+        assert!((0.1..=1.2).contains(&loudest), "peak {loudest}");
+        assert!(sounds[..i].iter().all(|other| other != sound));
+    }
+}
+
+#[test]
 fn stopping_and_empty_text() {
     let engine = Engine::new(Style::default()).unwrap();
     assert!(engine.render(" ... \n", Voice::Michael).unwrap().is_empty());

@@ -24,11 +24,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// `--say TEXT --out FILE [--voice michael|heart] [--whisper] [--speed N]`
+/// NAME is one of [`Voice::key`].
+///
+/// `--say TEXT --out FILE [--voice NAME] [--whisper] [--speed N]`
 fn say(args: &[String]) -> Result<(), String> {
     let mut text = None;
     let mut out = None;
-    let mut voice = Voice::Michael;
+    let mut voice = Voice::default();
     let mut style = Style::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -37,11 +39,8 @@ fn say(args: &[String]) -> Result<(), String> {
             "--say" => text = Some(value()?),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--voice" => {
-                voice = match value()?.as_str() {
-                    "michael" => Voice::Michael,
-                    "heart" => Voice::Heart,
-                    other => return Err(format!("unknown voice {other}")),
-                }
+                let name = value()?;
+                voice = Voice::from_key(name).ok_or(format!("unknown voice {name}"))?;
             }
             "--whisper" => style.whisper = true,
             "--speed" => {

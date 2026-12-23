@@ -25,8 +25,8 @@ def passed(what):
 
 with App(exe, data) as app:
     print(f"window after {app.start_ms:.0f} ms")
-    assert app.checked(MICHAEL) and app.checked(NORMAL) and app.text(SPEED_TEXT) == "1,0×"
-    passed("first start has Michael, normal, 1.0")
+    assert app.voice() == FENRIR and app.checked(NORMAL) and app.text(SPEED_TEXT) == "1,0×"
+    passed("first start has Fenrir, normal, 1.0")
 
     app.type("One. Two.")
     began = time.time()
@@ -49,12 +49,16 @@ with App(exe, data) as app:
     passed("stops at once and reads again")
 
     assert app.focus() == app.item(READ)
-    order = [SAVE, OPTIONS, EDIT, MICHAEL, NORMAL, SLOWER, FASTER, READ, SAVE, OPTIONS, EDIT]
+    order = [SAVE, OPTIONS, EDIT, VOICE, NORMAL, SLOWER, FASTER, READ, SAVE, OPTIONS, EDIT]
     for control in order:
         app.press(VK_TAB)
         assert app.focus() == app.item(control), control
     app.press(VK_ESCAPE)
     assert not app.ended(0.2), "Esc closed the window"
+    u.SendMessageW(app.item(VOICE), CB_SHOWDROPDOWN, 1, None)
+    u.PostMessageW(app.item(VOICE), WM_KEYDOWN, VK_ESCAPE, None)
+    time.sleep(0.2)
+    assert not u.SendMessageW(app.item(VOICE), CB_GETDROPPEDSTATE, 0, None), "Esc left the list open"
     app.type("This is a long sentence that Esc will stop in the middle. " * 5)
     app.click(READ)
     time.sleep(0.5)
@@ -67,7 +71,12 @@ with App(exe, data) as app:
     app.wait_text(STATUS, "Chưa có chữ", 5)
     passed("empty text is explained")
 
-    app.click(HEART)
+    for voice in (BELLA, ADAM, MICHAEL, HEART, FENRIR):
+        app.choose_voice(voice)
+        app.type("Hello.")
+        app.click(READ)
+        app.wait_text(STATUS, "Đã đọc xong", 10)
+    app.choose_voice(HEART)
     app.click(WHISPER)
     for _ in range(3):
         app.click(FASTER)
@@ -130,8 +139,15 @@ with App(exe, data) as app:
     passed("closes at once while reading")
 
 with App(exe, data) as app:
-    assert app.text(EDIT) == text and app.checked(HEART) and app.checked(WHISPER)
+    assert app.text(EDIT) == text and app.voice() == HEART and app.checked(WHISPER)
     assert app.text(SPEED_TEXT) == "1,2×"
     passed("text and settings are kept")
+    app.close()
+
+# A file from the first trial keeps its voice, although the default is another.
+(data / "settings.txt").write_text("voice=michael\nwhisper=0\nspeed=1.0\nauto_update=1\n")
+with App(exe, data) as app:
+    assert app.voice() == MICHAEL
+    passed("a voice chosen in an earlier version is kept")
     app.close()
 print("all passed")

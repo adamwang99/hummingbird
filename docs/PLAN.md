@@ -6,8 +6,11 @@ code, no ads, no account. Separate from Adam TTS.
 ## Decided by the owner (2026-12-23)
 
 - Written in Rust, as small and fast as possible. Target: one exe under 10 MB.
-- Voices: Michael (main) and Heart. Two ways of reading: Normal and Whisper, plus
-  a speed control. Other moods were tried and rejected by ear; do not add them
+- Voices, picked by ear on 2026-12-24: Fenrir (default), Bella, Adam, Michael and
+  Heart. Nicole was tried and left out. Emma and Lewis are British and would need
+  2 MB more pronunciation data. The vectors come unchanged from
+  `KingNish/Chotu-TTS-v0.3` (Apache-2.0).
+- Two ways of reading: Normal and Whisper, plus a speed control. Other moods were tried and rejected by ear; do not add them
   and do not advertise "expression".
 - English only in 1.0. The Vietnamese Chotu voice found online has an unknown
   owner and must never be shipped.
