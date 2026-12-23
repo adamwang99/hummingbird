@@ -1,0 +1,66 @@
+# Hummingbird: plan and handover
+
+A tiny, offline English text-to-speech app for Windows. Free forever: no licence
+code, no ads, no account. Separate from Adam TTS.
+
+## Decided by the owner (2026-12-23)
+
+- Written in Rust, as small and fast as possible. Target: one exe under 10 MB.
+- Voices: Michael (main) and Heart. Two ways of reading: Normal and Whisper, plus
+  a speed control. Other moods were tried and rejected by ear; do not add them
+  and do not advertise "expression".
+- English only in 1.0. The Vietnamese Chotu voice found online has an unknown
+  owner and must never be shipped.
+- Updates itself, keeps settings and text.
+- Build a trial on the owner's machine first. NOTHING PUBLIC (no public
+  repository, no release) until the owner has tried it and says yes.
+
+## Engine facts
+
+- `assets/voice-model.onnx` is Chotu TTS v0.3 int8_mm (KingNish, Apache-2.0).
+  24 kHz mono. Inputs: phoneme_chunk, voice_vec [1,224], commit_len, and state
+  tensors that start at zero; each `new_X` output becomes the next `X`.
+- Loop (see `tools/reference/chay.py`): chunks of 2, 10, 18, ... phonemes, with 2
+  extra phonemes of lookahead in phoneme_chunk; commit_len is the chunk without
+  the lookahead. State starts again for each sentence; 0.2 s pause between them.
+- Pronunciation: crate `uccharan`, `kokoro_english(text, Lang::EnUs)` after
+  `load_kokoro` with `assets/kokoro-en-us.ucd`; then symbols to ids with
+  `src/vocab.rs`, with 0 at both ends. Expected results: `tests/pronunciation.json`.
+- Whisper and speed are edits of float32 weights in the model file (see
+  `tools/reference/sacthai.py`). Byte offsets in this exact file:
+  - 238153: `pred.dur_head.2.bias` [1] = 1.0813884; subtract ln(speed).
+  - 253436: `pred.out_head.bias` [88]; whisper = [1] -= 30, [50..55] += 8,
+    [87] -= 0.5, with speed x 0.9. Whisper comes out about 8 dB quieter: add gain.
+  Add a test that checks the original values at these offsets.
+- Do not split sentences after "Dr.", "St.", "p.m.", decimals and so on.
+
+## Design
+
+- Runtime: `rten` with `ModelOptions::with_ops(op_registry!(...))` listing only the
+  operators used: Add And Cast Clip Concat ConstantOfShape Conv Cos CumSum Div
+  DynamicQuantizeLinear Equal Erf Exp Expand Floor Gather Greater GreaterOrEqual
+  LayerNormalization LessOrEqual Log MatMul MatMulInteger Mod Mul Neg Pad Pow
+  Range Reciprocal ReduceMean ReduceSum Reshape Round Shape Sigmoid Sin Slice
+  Softmax Sqrt Squeeze Sub Tanh Transpose Unsqueeze Where (and If).
+  Not yet run: compare its sound with onnxruntime before going on. If it does not
+  work, try `tract-onnx`. Use one thread.
+- Window: plain Win32 through `windows-sys`, native edit box and owner-drawn
+  native buttons (keyboard and screen readers keep working), GDI+ for smooth
+  shapes. Clean, light background, navy #1B2747 and gold #D89B2B, Vietnamese
+  visible text, details behind a small button. One window only (single instance).
+- Sound: waveOut, playing while it is still being made. Save as WAV.
+- Update: WinHTTP + BCrypt SHA-256 + ed25519 signature over version, size and
+  hash. Look 10 s after start and every 6 h, download beside the exe, swap on
+  close with the old exe kept until the next start. Can be switched off. The feed
+  address and public key are given at build time; without them updating is off.
+  For the trial, test with a throwaway key and a local feed.
+- Settings and the last text live in %APPDATA%\Hummingbird, never touched by updates.
+  HUMMINGBIRD_DATA overrides the folder for tests.
+- Command line for tests: `--say TEXT --out FILE [--voice heart] [--whisper] [--speed N]`.
+
+## Before anything is public
+
+- NOTICE with credits: Chotu TTS, Kokoro-82M, uccharan (with misaki and CMUdict), rten.
+- A real signing key made with the owner; never in the repository.
+- Prove an upgrade 1.0.0 -> 1.0.1 on the real channel.
+- Commits use the GitHub noreply address for author and committer.
