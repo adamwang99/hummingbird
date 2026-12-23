@@ -1,6 +1,7 @@
 //! Developer tool: `compare REFERENCE.f32 TEXT` renders TEXT with Michael, writes
 //! `target/compare.f32`, and prints how close it is to onnxruntime's output.
 use hummingbird::engine::{Engine, Style, Voice};
+use hummingbird::text::Pauses;
 use std::time::Instant;
 
 fn main() {
@@ -19,7 +20,7 @@ fn main() {
         let mut first = None;
         let mut n = 0;
         engine
-            .speak(&text, Voice::Michael, &mut |s| {
+            .speak(&text, Voice::Michael, Pauses::default(), &mut |s| {
                 first.get_or_insert_with(|| t.elapsed().as_secs_f64() * 1e3);
                 n += s.len();
                 true

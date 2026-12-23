@@ -1,6 +1,6 @@
 //! Runs the voice model: phoneme numbers in, sound samples out, in small chunks.
 
-use crate::text::{sentences, Pronouncer};
+use crate::text::{Pauses, Piece, Pronouncer};
 use rten::{op_registry, Model, ModelOptions, NodeId, RunOptions, ThreadPool, Value, ValueOrView};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
@@ -10,8 +10,6 @@ pub const SAMPLE_RATE: u32 = 24_000;
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 2.0;
 
-/// Silence between sentences: 0.2 s.
-const PAUSE_SAMPLES: usize = 4_800;
 /// Phonemes the model sees beyond the ones it speaks.
 const LOOKAHEAD: usize = 2;
 const FIRST_CHUNK: usize = 2;
@@ -201,26 +199,31 @@ impl Engine {
     }
 
     /// Reads `text` aloud. `sink` gets each piece of sound as soon as it is made
-    /// and returns false to stop early.
+    /// and returns false to stop early. Text without any words gives no sound.
     pub fn speak(
         &self,
         text: &str,
         voice: Voice,
+        pauses: Pauses,
         sink: &mut dyn FnMut(&[f32]) -> bool,
     ) -> Result<(), String> {
         let voice = NdTensor::from_data([1, 224], voice.vector());
-        let mut first = true;
-        for sentence in sentences(text) {
-            let ids = self.pronouncer.ids(&sentence);
-            if ids.is_empty() {
-                continue;
-            }
-            if !first && !sink(&[0.0; PAUSE_SAMPLES]) {
-                return Ok(());
-            }
-            first = false;
-            if !self.speak_ids(&ids, &voice, sink)? {
-                return Ok(());
+        let pieces = crate::text::pieces(text, pauses);
+        if !pieces.iter().any(|p| matches!(p, Piece::Speech(_))) {
+            return Ok(());
+        }
+        for piece in pieces {
+            let goes_on = match piece {
+                Piece::Speech(sentence) => {
+                    self.speak_ids(&self.pronouncer.ids(&sentence), &voice, sink)?
+                }
+                Piece::Pause(ms) => {
+                    let samples = ms as usize * SAMPLE_RATE as usize / 1000;
+                    sink(&vec![0.0; samples])
+                }
+            };
+            if !goes_on {
+                break;
             }
         }
         Ok(())
@@ -276,7 +279,7 @@ impl Engine {
     /// The whole text as one piece of sound.
     pub fn render(&self, text: &str, voice: Voice) -> Result<Vec<f32>, String> {
         let mut all = Vec::new();
-        self.speak(text, voice, &mut |s| {
+        self.speak(text, voice, Pauses::default(), &mut |s| {
             all.extend_from_slice(s);
             true
         })?;

@@ -49,7 +49,7 @@ with App(exe, data) as app:
     passed("stops at once and reads again")
 
     assert app.focus() == app.item(READ)
-    order = [SAVE, OPTIONS, EDIT, VOICE, NORMAL, SLOWER, FASTER, READ, SAVE, OPTIONS, EDIT]
+    order = [SAVE, INSERT_PAUSE, OPTIONS, EDIT, VOICE, NORMAL, SLOWER, FASTER, READ, SAVE, INSERT_PAUSE, OPTIONS, EDIT]
     for control in order:
         app.press(VK_TAB)
         assert app.focus() == app.item(control), control
@@ -92,25 +92,48 @@ with App(exe, data) as app:
     target = work / "thử lưu.wav"
     target.unlink(missing_ok=True)
     app.type("Saved to a file. With two sentences.")
-    u.PostMessageW(app.item(SAVE), BM_CLICK, 0, None)
-    dialog, end = None, time.time() + 10
-    while not dialog and time.time() < end:
-        dialog = u.FindWindowW("#32770", None)
-        time.sleep(0.1)
-    time.sleep(1)
-    box = u.FindWindowExW(u.FindWindowExW(u.FindWindowExW(u.FindWindowExW(u.FindWindowExW(
-        dialog, None, "DUIViewWndClassName", None), None, "DirectUIHWND", None), None, "FloatNotifySink", None),
-        None, "ComboBox", None), None, "Edit", None)
-    assert box, "the save dialog has no name box"
-    name = ctypes.create_unicode_buffer(str(target.resolve()))
-    u.SendMessageW(box, WM_SETTEXT, 0, ctypes.cast(name, ctypes.c_void_p))
-    u.PostMessageW(u.GetDlgItem(dialog, 1), BM_CLICK, 0, None)
-    app.wait_text(STATUS, "Đã lưu thử lưu.wav", 10)
+    app.save(target.resolve(), 10)
     with wave.open(str(target)) as sound:
         seconds = sound.getnframes() / sound.getframerate()
         assert (sound.getframerate(), sound.getnchannels(), sound.getsampwidth()) == (24000, 1, 2)
     assert 1.5 < seconds < 6, seconds
     passed(f"saves a WAV file of {seconds:.1f} s through the Windows dialog")
+
+    app.type("Before.")
+    u.PostMessageW(app.item(INSERT_PAUSE), BM_CLICK, 0, None)
+    time.sleep(0.4)
+    for key in (VK_DOWN, VK_DOWN, VK_RETURN):
+        u.PostMessageW(app.window, WM_KEYDOWN, key, None)
+        time.sleep(0.1)
+    assert app.text(EDIT) == "Before. [nghỉ 0.5s] ", app.text(EDIT)
+    app.click(OPTIONS)
+    assert (app.text(SENTENCE_TEXT), app.text(PARAGRAPH_TEXT)) == ("0,2 giây", "0,5 giây")
+    for _ in range(3):
+        app.click(SENTENCE_LESS)
+    assert app.text(SENTENCE_TEXT) == "0 giây" and not app.enabled(SENTENCE_LESS)
+    for _ in range(5):
+        app.click(PARAGRAPH_MORE)
+    assert app.text(PARAGRAPH_TEXT) == "1 giây"
+    app.click(OPTIONS)
+    passed("pauses are inserted at the cursor and set in the options")
+
+    # About eight minutes of sound: long enough to notice what does not scale.
+    sentence = "The old man rowed his little boat to the middle of the river, and listened."
+    app.type("\r\n".join([sentence + " [nghỉ 1s] " + sentence] * 45))
+    target = work / "long.wav"
+    target.unlink(missing_ok=True)
+    began = time.time()
+    app.save(target.resolve(), 90)
+    with wave.open(str(target)) as sound:
+        seconds = sound.getnframes() / sound.getframerate()
+    assert target.stat().st_size == 44 + sound.getnframes() * 2
+    assert not list(work.glob("*.part"))
+    passed(f"saves {seconds / 60:.1f} minutes in {time.time() - began:.0f} s")
+    app.click(READ)
+    time.sleep(1)
+    app.click(READ)
+    assert app.text(STATUS) == "Đã dừng."
+    passed("long text starts and stops at once")
 
     app.type("Xin chào bạn.")
     app.click(READ)
@@ -141,6 +164,7 @@ with App(exe, data) as app:
 with App(exe, data) as app:
     assert app.text(EDIT) == text and app.voice() == HEART and app.checked(WHISPER)
     assert app.text(SPEED_TEXT) == "1,2×"
+    assert (app.text(SENTENCE_TEXT), app.text(PARAGRAPH_TEXT)) == ("0 giây", "1 giây")
     passed("text and settings are kept")
     app.close()
 

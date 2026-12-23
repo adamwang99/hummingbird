@@ -1,7 +1,7 @@
 //! Pronunciation and sound against the results of the reference program.
 
 use hummingbird::engine::{Engine, Style, Voice, SAMPLE_RATE};
-use hummingbird::text::Pronouncer;
+use hummingbird::text::{Pauses, Piece, Pronouncer};
 
 /// Reads `tests/pronunciation.json`: only strings and whole numbers.
 fn cases() -> Vec<(String, String, Vec<i32>)> {
@@ -100,12 +100,23 @@ fn every_voice_reads_and_sounds_different() {
 }
 
 #[test]
+fn pauses_have_exactly_the_length_asked_for() {
+    let engine = Engine::new(Style::default()).unwrap();
+    let length = |text: &str| engine.render(text, Voice::Fenrir).unwrap().len();
+    let usual = length("One. Two.");
+    let second = SAMPLE_RATE as usize;
+    assert_eq!(length("One. [nghỉ 2.5s] Two."), usual - second / 5 + second * 5 / 2);
+    assert_eq!(length("One. Two. [pause 1s]"), usual + second);
+    assert_eq!(length("[nghỉ 5s]"), 0);
+}
+
+#[test]
 fn stopping_and_empty_text() {
     let engine = Engine::new(Style::default()).unwrap();
     assert!(engine.render(" ... \n", Voice::Michael).unwrap().is_empty());
     let mut calls = 0;
     engine
-        .speak("One. Two. Three.", Voice::Michael, &mut |_| {
+        .speak("One. Two. Three.", Voice::Michael, Pauses::default(), &mut |_| {
             calls += 1;
             false
         })
@@ -125,6 +136,7 @@ fn odd_text_does_no_harm() {
         "Xin chào bạn", "đường", "你好", "こんにちは", "Привет", "مرحبا", "नमस्ते", "한국어", "😀", "👨‍👩‍👧",
         "\u{301}", "\u{200b}", "\u{feff}", "\u{fffd}", "\u{10ffff}", "[", "]", "[x](/y/)", "(", ")",
         "/", "\\", "_", "*", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "zxcvbnm", "É", "ß", "ﬁ", "½", "²",
+        "[nghỉ 1s]", "[nghỉ", "<break:", "<break:1s>", "[pause 1e9s]", "\n",
     ];
     for piece in pieces {
         pronouncer.ids(piece);
@@ -138,8 +150,10 @@ fn odd_text_does_no_harm() {
     for _ in 0..3000 {
         let count = 1 + next(8);
         let text: String = (0..count).map(|_| pieces[next(pieces.len())]).collect();
-        for sentence in hummingbird::text::sentences(&text) {
-            pronouncer.ids(&sentence);
+        for piece in hummingbird::text::pieces(&text, Pauses::default()) {
+            if let Piece::Speech(sentence) = piece {
+                pronouncer.ids(&sentence);
+            }
         }
     }
     let engine = Engine::new(Style::default()).unwrap();

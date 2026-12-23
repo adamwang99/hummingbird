@@ -4,7 +4,8 @@ mod paint;
 mod worker;
 
 use crate::engine::{Style, Voice, MAX_SPEED, MIN_SPEED};
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, MAX_USUAL_PAUSE};
+use crate::text::{pieces, Pauses, Piece};
 use crate::update::{self, Ready};
 use crate::{wide, VERSION};
 use paint::{Look, Painter};
@@ -43,6 +44,35 @@ const SPEED_TEXT: usize = 110;
 const STATUS: usize = 111;
 const ABOUT: usize = 112;
 const UPDATE_TEXT: usize = 113;
+const INSERT_PAUSE: usize = 114;
+const SENTENCE_LABEL: usize = 115;
+const SENTENCE_LESS: usize = 116;
+const SENTENCE_TEXT: usize = 117;
+const SENTENCE_MORE: usize = 118;
+const PARAGRAPH_LABEL: usize = 119;
+const PARAGRAPH_LESS: usize = 120;
+const PARAGRAPH_TEXT: usize = 121;
+const PARAGRAPH_MORE: usize = 122;
+const LAST: usize = PARAGRAPH_MORE;
+
+/// Everything that is only seen after pressing the options button.
+const IN_OPTIONS: [usize; 11] = [
+    SENTENCE_LABEL,
+    SENTENCE_LESS,
+    SENTENCE_TEXT,
+    SENTENCE_MORE,
+    PARAGRAPH_LABEL,
+    PARAGRAPH_LESS,
+    PARAGRAPH_TEXT,
+    PARAGRAPH_MORE,
+    AUTO_UPDATE,
+    UPDATE_TEXT,
+    ABOUT,
+];
+const OPTIONS_HEIGHT: i32 = 158;
+/// The pauses in the menu, in tenths of a second.
+const PAUSE_MENU: [u32; 7] = [3, 5, 10, 20, 30, 50, 100];
+const PAUSE_STEP: u32 = 100;
 
 const UPDATE_TIMER: usize = 1;
 const FIRST_CHECK_MS: u32 = 10_000;
@@ -288,12 +318,23 @@ impl App {
         add(READ, "BUTTON", "Đọc", push);
         add(SAVE, "BUTTON", "Lưu WAV", push);
         add(STATUS, "STATIC", "", SS_CENTERIMAGE | SS_ENDELLIPSIS);
+        add(INSERT_PAUSE, "BUTTON", "Chèn nghỉ", push);
         add(OPTIONS, "BUTTON", "Tuỳ chọn", push);
+        for (label, text, less, value, more) in [
+            (SENTENCE_LABEL, "Nghỉ giữa câu", SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE),
+            (PARAGRAPH_LABEL, "Nghỉ giữa đoạn", PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE),
+        ] {
+            add(label, "STATIC", text, SS_CENTERIMAGE);
+            add(less, "BUTTON", &format!("{text}: ngắn hơn"), push);
+            add(value, "STATIC", "", SS_CENTER | SS_CENTERIMAGE);
+            add(more, "BUTTON", &format!("{text}: dài hơn"), push);
+        }
         let check = WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX as u32;
         add(AUTO_UPDATE, "BUTTON", "Tự cập nhật khi có bản mới", check);
         add(UPDATE_TEXT, "STATIC", "", SS_ENDELLIPSIS);
         let about = format!(
             "Hummingbird {VERSION}, miễn phí. Ctrl+Enter để đọc, Esc để dừng.\n\
+             Viết [nghỉ 2s] trong văn bản để nghỉ đúng 2 giây, tối đa 60 giây.\n\
              Giọng đọc: Chotu TTS và Kokoro-82M. Phát âm: uccharan."
         );
         add(ABOUT, "STATIC", &about, 0);
@@ -309,6 +350,18 @@ impl App {
             self.set_text(UPDATE_TEXT, "Bản thử này chưa nối kênh cập nhật.");
         }
         self.show_speed(s.style.speed);
+        self.show_pauses(s.pauses);
+    }
+
+    unsafe fn show_pauses(&self, pauses: Pauses) {
+        for (ms, less, value, more) in [
+            (pauses.sentence, SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE),
+            (pauses.paragraph, PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE),
+        ] {
+            self.set_text(value, &format!("{} giây", tenths(ms / 100, ',')));
+            EnableWindow(self.control(less), (ms > 0) as i32);
+            EnableWindow(self.control(more), (ms < MAX_USUAL_PAUSE) as i32);
+        }
     }
 
     unsafe fn set_text(&self, id: usize, text: &str) {
@@ -330,10 +383,11 @@ impl App {
 
     unsafe fn apply_fonts(&self) {
         let painter = self.painter.borrow();
-        for id in EDIT..=UPDATE_TEXT {
+        for id in EDIT..=LAST {
             let font = match id {
                 EDIT => painter.text_font,
-                STATUS | ABOUT | UPDATE_TEXT => painter.small_font,
+                STATUS | ABOUT | UPDATE_TEXT | SENTENCE_LABEL | SENTENCE_TEXT | PARAGRAPH_LABEL
+                | PARAGRAPH_TEXT => painter.small_font,
                 _ => painter.button_font,
             };
             SendMessageW(self.control(id), WM_SETFONT, font as usize, 1);
@@ -365,7 +419,7 @@ impl App {
         let painter = self.painter.borrow();
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(self.window, &mut r);
-        let options = if self.options_open.get() { 92 } else { 0 };
+        let options = if self.options_open.get() { OPTIONS_HEIGHT } else { 0 };
         RECT {
             left: painter.px(24),
             top: painter.px(76),
@@ -384,6 +438,7 @@ impl App {
             SetWindowPos(self.control(id), null_mut(), x, y, w, h, flags);
         };
         place(OPTIONS, card.right - px(92), px(24), px(92), px(32));
+        place(INSERT_PAUSE, card.right - px(92 + 8 + 98), px(24), px(98), px(32));
         let (pad_x, pad_y) = (px(14), px(12));
         // Whole lines only: no half line at the bottom.
         let line = painter.text_line_height;
@@ -421,11 +476,27 @@ impl App {
         let status = card.left + px(256);
         place(STATUS, status, y, card.right - status, px(44));
         y += px(44 + 20);
+        let mut x = card.left;
+        for (id, width) in [
+            (SENTENCE_LABEL, 98),
+            (SENTENCE_LESS, 30),
+            (SENTENCE_TEXT, 62),
+            (SENTENCE_MORE, 30 + 28),
+            (PARAGRAPH_LABEL, 106),
+            (PARAGRAPH_LESS, 30),
+            (PARAGRAPH_TEXT, 62),
+            (PARAGRAPH_MORE, 30),
+        ] {
+            let gap = if id == SENTENCE_MORE { 28 } else { 0 };
+            place(id, x, y, px(width - gap), px(30));
+            x += px(width);
+        }
+        y += px(30 + 16);
         place(AUTO_UPDATE, card.left, y, px(220), px(24));
         let note = card.left + px(230);
         place(UPDATE_TEXT, note, y + px(4), card.right - note, px(20));
-        place(ABOUT, card.left, y + px(34), card.right - card.left, px(38));
-        for id in [AUTO_UPDATE, UPDATE_TEXT, ABOUT] {
+        place(ABOUT, card.left, y + px(34), card.right - card.left, px(56));
+        for id in IN_OPTIONS {
             ShowWindow(self.control(id), if open { SW_SHOWNA } else { SW_HIDE });
         }
         drop(painter);
@@ -509,7 +580,7 @@ impl App {
                 let painter = self.painter.borrow();
                 let dc = wparam as HDC;
                 let id = GetDlgCtrlID(lparam as HWND) as usize;
-                let strong = id == SPEED_TEXT || id == STATUS;
+                let strong = !matches!(id, ABOUT | UPDATE_TEXT);
                 SetTextColor(dc, if strong { paint::NAVY } else { paint::GREY });
                 SetBkColor(dc, paint::BACKGROUND);
                 Some(painter.background as LRESULT)
@@ -527,7 +598,7 @@ impl App {
                 Some(0)
             }
             WM_GETMINMAXINFO => {
-                let extra = if self.options_open.get() { 92 } else { 0 };
+                let extra = if self.options_open.get() { OPTIONS_HEIGHT } else { 0 };
                 let (x, y) = self.outer_size(MIN_WIDTH, MIN_HEIGHT + extra);
                 (*(lparam as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
                 Some(0)
@@ -627,6 +698,24 @@ impl App {
             READ if self.busy.get() => self.stop(),
             READ => self.read(),
             SAVE => self.save_wav(),
+            INSERT_PAUSE => self.insert_pause(),
+            SENTENCE_LESS | SENTENCE_MORE | PARAGRAPH_LESS | PARAGRAPH_MORE => {
+                self.change(|s| {
+                    let ms = match id {
+                        SENTENCE_LESS | SENTENCE_MORE => &mut s.pauses.sentence,
+                        _ => &mut s.pauses.paragraph,
+                    };
+                    *ms = match id {
+                        SENTENCE_MORE | PARAGRAPH_MORE => (*ms + PAUSE_STEP).min(MAX_USUAL_PAUSE),
+                        _ => ms.saturating_sub(PAUSE_STEP),
+                    };
+                });
+                self.show_pauses(self.settings.borrow().pauses);
+                if IsWindowEnabled(self.control(id)) == 0 {
+                    let less = matches!(id, SENTENCE_LESS | PARAGRAPH_LESS);
+                    SetFocus(self.control(if less { id + 2 } else { id - 2 }));
+                }
+            }
             OPTIONS => {
                 let open = !self.options_open.get();
                 self.options_open.set(open);
@@ -649,6 +738,27 @@ impl App {
         }
     }
 
+    /// Offers some lengths and puts a mark at the place of the cursor.
+    unsafe fn insert_pause(&self) {
+        let menu = CreatePopupMenu();
+        for (i, length) in PAUSE_MENU.iter().enumerate() {
+            let label = wide(&format!("Nghỉ {} giây", tenths(*length, ',')));
+            AppendMenuW(menu, MF_STRING, i + 1, label.as_ptr());
+        }
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(self.control(INSERT_PAUSE), &mut r);
+        let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN;
+        let chosen = TrackPopupMenu(menu, flags, r.left, r.bottom, 0, self.window, null());
+        DestroyMenu(menu);
+        if let Some(length) = (chosen as usize).checked_sub(1).map(|i| PAUSE_MENU[i]) {
+            let mark = wide(&format!(" [nghỉ {}s] ", tenths(length, '.')));
+            let edit = self.control(EDIT);
+            // 1: Ctrl+Z takes it out again.
+            SendMessageW(edit, EM_REPLACESEL, 1, mark.as_ptr() as isize);
+            SetFocus(edit);
+        }
+    }
+
     unsafe fn change(&self, edit: impl FnOnce(&mut Settings)) {
         edit(&mut self.settings.borrow_mut());
         self.store();
@@ -661,7 +771,7 @@ impl App {
         }
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(self.window, &mut r);
-        let extra = self.painter.borrow().px(92) * if open { 1 } else { -1 };
+        let extra = self.painter.borrow().px(OPTIONS_HEIGHT) * if open { 1 } else { -1 };
         let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
         let (width, height) = (r.right - r.left, r.bottom - r.top + extra);
         SetWindowPos(self.window, null_mut(), 0, 0, width, height, flags);
@@ -682,14 +792,14 @@ impl App {
         InvalidateRect(self.control(READ), null(), 0);
     }
 
-    fn voice_and_style(&self) -> (Voice, Style) {
+    fn manner(&self) -> (Voice, Style, Pauses) {
         let s = self.settings.borrow();
-        (s.voice, s.style)
+        (s.voice, s.style, s.pauses)
     }
 
     unsafe fn read(&self) {
         self.store();
-        let (voice, style) = self.voice_and_style();
+        let (voice, style, pauses) = self.manner();
         let text = self.text();
         let note = if looks_vietnamese(&text) {
             "Đang đọc. Bản này chỉ đọc đúng tiếng Anh."
@@ -698,20 +808,26 @@ impl App {
         };
         self.set_text(STATUS, note);
         self.set_busy(true);
-        self.worker.send(Job::Speak { text, voice, style });
+        self.worker.send(Job::Speak {
+            text,
+            voice,
+            style,
+            pauses,
+        });
     }
 
     unsafe fn save_wav(&self) {
         let Some(path) = self.ask_wav_path() else {
             return;
         };
-        let (voice, style) = self.voice_and_style();
+        let (voice, style, pauses) = self.manner();
         self.set_text(STATUS, "Đang tạo tệp WAV…");
         self.set_busy(true);
         self.worker.send(Job::Save {
             text: self.text(),
             voice,
             style,
+            pauses,
             path,
         });
     }
@@ -832,7 +948,7 @@ impl App {
                 let mut r = RECT {
                     left: painter.px(76),
                     top: painter.px(top),
-                    right: client.right - painter.px(130),
+                    right: client.right - painter.px(24 + 198 + 8),
                     bottom: painter.px(top + height),
                 };
                 painter.text(dc, &mut r, text, font, colour, DT_LEFT);
@@ -867,8 +983,8 @@ impl App {
         let (look, label) = match id {
             READ => (Look::Main, name.as_str()),
             NORMAL | WHISPER if on => (Look::Chosen, name.as_str()),
-            SLOWER => (Look::Plain, "−"),
-            FASTER => (Look::Plain, "+"),
+            SLOWER | SENTENCE_LESS | PARAGRAPH_LESS => (Look::Plain, "−"),
+            FASTER | SENTENCE_MORE | PARAGRAPH_MORE => (Look::Plain, "+"),
             AUTO_UPDATE => (Look::Check(on), name.as_str()),
             _ => (Look::Plain, name.as_str()),
         };
@@ -897,18 +1013,30 @@ fn voice_label(voice: Voice) -> &'static str {
     }
 }
 
-fn duration(seconds: f32) -> String {
-    let all = seconds.round() as u32;
-    match (all / 60, all % 60) {
-        (0, s) => format!("{s} giây"),
-        (m, s) => format!("{m} phút {s} giây"),
+/// Tenths as people write them: 5 is "0,5" and 20 is "2".
+fn tenths(value: u32, comma: char) -> String {
+    match value % 10 {
+        0 => format!("{}", value / 10),
+        rest => format!("{}{comma}{rest}", value / 10),
     }
 }
 
-/// Letters that Vietnamese has and English text practically never does.
+fn duration(seconds: f32) -> String {
+    let all = seconds.round() as u32;
+    match (all / 3600, all / 60 % 60, all % 60) {
+        (0, 0, s) => format!("{s} giây"),
+        (0, m, s) => format!("{m} phút {s} giây"),
+        (h, m, _) => format!("{h} giờ {m} phút"),
+    }
+}
+
+/// Letters that Vietnamese has and English text practically never does. Pause
+/// marks do not count.
 fn looks_vietnamese(text: &str) -> bool {
-    text.chars()
-        .any(|c| matches!(c, 'ă' | 'Ă' | 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | '\u{1ea0}'..='\u{1ef9}'))
+    let vietnamese = |c| matches!(c, 'ă' | 'Ă' | 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | '\u{1ea0}'..='\u{1ef9}');
+    pieces(text, Pauses::default())
+        .iter()
+        .any(|p| matches!(p, Piece::Speech(s) if s.chars().any(vietnamese)))
 }
 
 #[cfg(test)]
@@ -918,6 +1046,7 @@ mod tests {
     #[test]
     fn vietnamese_is_noticed_and_english_is_not() {
         assert!(looks_vietnamese("Xin chào bạn"));
+        assert!(!looks_vietnamese("Wait. [nghỉ 2s] Go on."));
         assert!(!looks_vietnamese("A café, naïve “quotes” and 5 °C"));
     }
 
@@ -925,5 +1054,7 @@ mod tests {
     fn durations_read_well() {
         assert_eq!(duration(2.6), "3 giây");
         assert_eq!(duration(80.0), "1 phút 20 giây");
+        assert_eq!(duration(7500.0), "2 giờ 5 phút");
+        assert_eq!((tenths(5, ','), tenths(20, '.')), ("0,5".into(), "2".into()));
     }
 }

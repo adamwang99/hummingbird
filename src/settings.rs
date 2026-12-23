@@ -1,10 +1,13 @@
 //! Settings and the last text, kept in `%APPDATA%\Hummingbird`.
 
 use crate::engine::{Style, Voice, MAX_SPEED, MIN_SPEED};
+use crate::text::Pauses;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The longest usual pause that can be set, in milliseconds.
+pub const MAX_USUAL_PAUSE: u32 = 3_000;
 const SETTINGS_FILE: &str = "settings.txt";
 const TEXT_FILE: &str = "text.txt";
 const FIRST_TEXT: &str =
@@ -14,6 +17,7 @@ const FIRST_TEXT: &str =
 pub struct Settings {
     pub voice: Voice,
     pub style: Style,
+    pub pauses: Pauses,
     pub auto_update: bool,
 }
 
@@ -22,6 +26,7 @@ impl Default for Settings {
         Self {
             voice: Voice::default(),
             style: Style::default(),
+            pauses: Pauses::default(),
             auto_update: true,
         }
     }
@@ -31,6 +36,7 @@ impl Settings {
     /// Unknown or damaged lines are ignored, so any version can read any file.
     fn parse(text: &str) -> Self {
         let mut s = Self::default();
+        let pause = |v: &str| v.parse().map(|ms: u32| ms.min(MAX_USUAL_PAUSE));
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -45,6 +51,8 @@ impl Settings {
                         }
                     }
                 }
+                ("sentence_pause", v) => s.pauses.sentence = pause(v).unwrap_or(200),
+                ("paragraph_pause", v) => s.pauses.paragraph = pause(v).unwrap_or(500),
                 ("auto_update", v) => s.auto_update = v != "0",
                 _ => {}
             }
@@ -54,10 +62,13 @@ impl Settings {
 
     fn format(&self) -> String {
         format!(
-            "voice={}\nwhisper={}\nspeed={:.1}\nauto_update={}\n",
+            "voice={}\nwhisper={}\nspeed={:.1}\nsentence_pause={}\nparagraph_pause={}\n\
+             auto_update={}\n",
             self.voice.key(),
             self.style.whisper as u8,
             self.style.speed,
+            self.pauses.sentence,
+            self.pauses.paragraph,
             self.auto_update as u8
         )
     }
@@ -107,6 +118,10 @@ mod tests {
             style: Style {
                 whisper: true,
                 speed: 1.3,
+            },
+            pauses: Pauses {
+                sentence: 0,
+                paragraph: 1200,
             },
             auto_update: false,
         };

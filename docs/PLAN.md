@@ -37,6 +37,12 @@ code, no ads, no account. Separate from Adam TTS.
     [87] -= 0.5, with speed x 0.9. Whisper comes out about 8 dB quieter: add gain.
   Add a test that checks the original values at these offsets.
 - Do not split sentences after "Dr.", "St.", "p.m.", decimals and so on.
+- Long text (owner's wish, 2026-12-24): no length limit. Each sentence is made and
+  handed on by itself; WAV files are written while the sound is made and get
+  their name when complete. A WAV file holds at most 24 hours.
+- Pauses use the marks of Adam TTS: `[nghỉ 0.5s]`, `[pause 2s]`, `<break:500ms>`,
+  `<break time="1.5s"/>`, up to 60 s. A mark replaces the usual pause. The usual
+  pauses after a sentence (0.2 s) and a paragraph (0.5 s) are in the options.
 
 ## Design
 

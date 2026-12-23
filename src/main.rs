@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 use hummingbird::engine::{Engine, Style, Voice, MAX_SPEED, MIN_SPEED};
+use hummingbird::text::Pauses;
 use hummingbird::{ui, wav};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -55,9 +56,18 @@ fn say(args: &[String]) -> Result<(), String> {
     }
     let text = text.ok_or("--say TEXT is missing")?;
     let out = out.ok_or("--out FILE is missing")?;
-    let sound = Engine::new(style)?.render(text, voice)?;
-    if sound.is_empty() {
+    let failed = |e: std::io::Error| format!("cannot save {}: {e}", out.display());
+    let mut file = wav::Writer::create(&out).map_err(failed)?;
+    let mut problem = None;
+    Engine::new(style)?.speak(text, voice, Pauses::default(), &mut |samples| {
+        problem = file.push(&wav::to_pcm16(samples)).err();
+        problem.is_none()
+    })?;
+    if let Some(e) = problem {
+        return Err(failed(e));
+    }
+    if file.seconds() == 0.0 {
         return Err("there is nothing to read".into());
     }
-    wav::save(&out, &wav::to_pcm16(&sound)).map_err(|e| format!("cannot save {}: {e}", out.display()))
+    file.finish().map(|_| ()).map_err(failed)
 }

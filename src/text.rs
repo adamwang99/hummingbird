@@ -1,4 +1,4 @@
-//! Splits text into sentences and turns each sentence into model input numbers.
+//! Splits text into sentences and pauses, and turns each sentence into model input numbers.
 
 use crate::vocab::VOCAB;
 use uccharan::{Lang, Phonemizer};
@@ -6,6 +6,13 @@ use uccharan::{Lang, Phonemizer};
 /// Longest sentence handed to the model at once, in characters. Longer ones are
 /// cut at a comma or a space so that quality does not drift.
 const MAX_CHARS: usize = 300;
+/// The pause where a sentence was cut only because of its length.
+const CUT_PAUSE_MS: u32 = 150;
+/// The longest pause that can be asked for: one minute.
+const MAX_PAUSE_MS: u32 = 60_000;
+/// Text copied from a PDF breaks its lines in the middle of a sentence. A line of
+/// at least this length goes on when the next one starts with a small letter.
+const WRAPPED_LINE: usize = 40;
 
 /// Abbreviations that never end a sentence.
 const ALWAYS_JOIN: &[&str] = &[
@@ -62,17 +69,142 @@ fn stop_ends_sentence(chars: &[char], start: usize, dot: usize, end: usize) -> b
     !next.is_lowercase()
 }
 
-/// Splits text into sentences, in order. Parts with nothing to read are dropped.
-pub fn sentences(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
+/// Silence that is added without being asked for, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pauses {
+    pub sentence: u32,
+    pub paragraph: u32,
+}
+
+impl Default for Pauses {
+    fn default() -> Self {
+        Self {
+            sentence: 200,
+            paragraph: 500,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Speech(String),
+    /// Silence in milliseconds.
+    Pause(u32),
+}
+
+/// What follows a part of the text.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Sentence,
+    Paragraph,
+    /// The sentence goes on: it was only too long for one go.
+    Cut,
+}
+
+/// Turns text into speech and silence, in order.
+///
+/// `[nghỉ 0.5s]`, `[pause 2s]`, `<break:500ms>` and `<break time="1.5s"/>` stand
+/// for exactly that much silence, in place of the usual pause.
+pub fn pieces(text: &str, pauses: Pauses) -> Vec<Piece> {
+    let chars: Vec<char> = text.replace("\r\n", "\n").chars().collect();
+    let mut out = Vec::new();
+    // The usual pause after the last speech, not yet written down.
+    let mut usual = 0;
+    let say = |part: &[char], usual: &mut u32, out: &mut Vec<Piece>| {
+        for (sentence, end) in split(part) {
+            if *usual > 0 {
+                out.push(Piece::Pause(*usual));
+            }
+            out.push(Piece::Speech(sentence));
+            *usual = match end {
+                End::Sentence => pauses.sentence,
+                End::Paragraph => pauses.paragraph,
+                End::Cut => pauses.sentence.min(CUT_PAUSE_MS),
+            };
+        }
+    };
+    let mut start = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        match pause_mark(&chars[i..]) {
+            Some((length, ms)) => {
+                say(&chars[start..i], &mut usual, &mut out);
+                out.push(Piece::Pause(ms));
+                usual = 0;
+                i += length;
+                start = i;
+            }
+            None => i += 1,
+        }
+    }
+    say(&chars[start..], &mut usual, &mut out);
+    out
+}
+
+/// Reads a pause mark at the start of `chars`: its length and milliseconds.
+fn pause_mark(chars: &[char]) -> Option<(usize, u32)> {
+    let close = match chars.first()? {
+        '[' => ']',
+        '<' => '>',
+        _ => return None,
+    };
+    let length = chars.iter().take(40).position(|c| *c == close)? + 1;
+    let inside: String = chars[1..length - 1].iter().collect();
+    let inside = inside.to_lowercase();
+    let inside = inside.trim();
+    let value = if close == ']' {
+        // The second spelling has its accent as a character of its own.
+        let rest = ["pause", "nghỉ", "nghi\u{309}", "nghi"]
+            .iter()
+            .find_map(|word| inside.strip_prefix(word))?;
+        rest.trim_start().trim_start_matches(':')
+    } else {
+        let rest = inside.strip_prefix("break")?.trim_start();
+        let value = match rest.strip_prefix(':') {
+            Some(value) => value,
+            None => rest.strip_prefix("time")?.trim_start().strip_prefix('=')?,
+        };
+        value.trim_end_matches('/')
+    };
+    let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+    let (number, scale) = if let Some(number) = value.strip_suffix("ms") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix('s') {
+        (number, 1000.0)
+    } else {
+        (value, 1000.0)
+    };
+    let number = number.trim();
+    if !number.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let ms = number.replace(',', ".").parse::<f64>().ok()? * scale;
+    Some((length, ms.min(MAX_PAUSE_MS as f64) as u32))
+}
+
+/// Splits text into sentences. Parts with nothing to read are dropped.
+fn split(chars: &[char]) -> Vec<(String, End)> {
     let mut out = Vec::new();
     let mut start = 0;
+    let mut line = 0;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         let mut end = i + 1;
         let split = match c {
-            '\n' | '\r' => true,
+            '\n' | '\r' => {
+                let wrapped = i - line >= WRAPPED_LINE
+                    && chars.get(end).is_some_and(|c| c.is_lowercase());
+                line = end;
+                if !wrapped {
+                    push(&mut out, &chars[start..i]);
+                    if let Some(last) = out.last_mut() {
+                        last.1 = End::Paragraph;
+                    }
+                    start = end;
+                }
+                false
+            }
             '.' | '!' | '?' | '…' => {
                 while end < chars.len() && matches!(chars[end], '.' | '!' | '?' | '…') {
                     end += 1;
@@ -82,7 +214,7 @@ pub fn sentences(text: &str) -> Vec<String> {
                     end += 1;
                 }
                 if run == 1 && c == '.' {
-                    stop_ends_sentence(&chars, start, i, end)
+                    stop_ends_sentence(chars, start, i, end)
                 } else {
                     // "Wait... what" goes on; "Wait... What" does not.
                     chars.get(end).is_none_or(|c| c.is_whitespace())
@@ -104,7 +236,7 @@ pub fn sentences(text: &str) -> Vec<String> {
     out
 }
 
-fn push(out: &mut Vec<String>, mut part: &[char]) {
+fn push(out: &mut Vec<(String, End)>, mut part: &[char]) {
     while part.len() > MAX_CHARS {
         let window = &part[..MAX_CHARS];
         let cut = window
@@ -114,15 +246,19 @@ fn push(out: &mut Vec<String>, mut part: &[char]) {
             .or_else(|| window.iter().rposition(|c| c.is_whitespace()))
             .filter(|&p| p > 0)
             .map_or(MAX_CHARS, |p| p + 1);
-        push_whole(out, &part[..cut]);
+        push_whole(out, &part[..cut], End::Cut);
         part = &part[cut..];
     }
-    push_whole(out, part);
+    push_whole(out, part, End::Sentence);
 }
 
-fn push_whole(out: &mut Vec<String>, part: &[char]) {
+fn push_whole(out: &mut Vec<(String, End)>, part: &[char], end: End) {
     if part.iter().any(|c| c.is_alphanumeric()) {
-        out.push(part.iter().collect::<String>().trim().to_string());
+        let text: String = part
+            .iter()
+            .map(|c| if c.is_whitespace() { ' ' } else { *c })
+            .collect();
+        out.push((text.trim().to_string(), end));
     }
 }
 
@@ -165,6 +301,94 @@ pub fn symbols_to_ids(ipa: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sentences(text: &str) -> Vec<String> {
+        let speech = |p| match p {
+            Piece::Speech(s) => Some(s),
+            Piece::Pause(_) => None,
+        };
+        let all = pieces(text, Pauses::default());
+        all.into_iter().filter_map(speech).collect()
+    }
+
+    fn say(text: &str) -> Piece {
+        Piece::Speech(text.to_string())
+    }
+
+    #[test]
+    fn usual_pauses_follow_the_settings() {
+        let pauses = Pauses {
+            sentence: 300,
+            paragraph: 900,
+        };
+        assert_eq!(
+            pieces("One. Two.\r\n\r\nThree", pauses),
+            [
+                say("One."),
+                Piece::Pause(300),
+                say("Two."),
+                Piece::Pause(900),
+                say("Three")
+            ]
+        );
+        let none = Pauses {
+            sentence: 0,
+            paragraph: 0,
+        };
+        assert_eq!(pieces("One.\nTwo.", none), [say("One."), say("Two.")]);
+    }
+
+    #[test]
+    fn a_mark_is_the_exact_pause_and_is_never_read() {
+        for (mark, ms) in [
+            ("[nghỉ 0.5s]", 500),
+            ("[nghi\u{309} 0,5s]", 500),
+            ("[Nghỉ: 2]", 2000),
+            ("[pause 300ms]", 300),
+            ("<break:500ms>", 500),
+            ("<break time=\"1.5s\"/>", 1500),
+            ("<BREAK time = '2s' />", 2000),
+            ("[nghỉ 999s]", MAX_PAUSE_MS),
+        ] {
+            let expected = [say("One."), Piece::Pause(ms), say("Two.")];
+            for text in [
+                format!("One. {mark} Two."),
+                format!("One.\n{mark}\n\nTwo."),
+                format!("One.{mark}Two."),
+            ] {
+                assert_eq!(pieces(&text, Pauses::default()), expected, "{text:?}");
+            }
+        }
+        assert_eq!(
+            pieces("[nghỉ 1s] Wait [nghỉ 1s][nghỉ 2s] here [nghỉ 3s]", Pauses::default()),
+            [
+                Piece::Pause(1000),
+                say("Wait"),
+                Piece::Pause(1000),
+                Piece::Pause(2000),
+                say("here"),
+                Piece::Pause(3000)
+            ]
+        );
+    }
+
+    #[test]
+    fn other_brackets_stay_text() {
+        for text in ["a [note 5] b", "a [pause] b", "a < b > c", "x[1] <break> y", "[nghỉ -1s] z", "[pause infs]"] {
+            assert_eq!(pieces(text, Pauses::default()), [say(text)]);
+        }
+    }
+
+    #[test]
+    fn wrapped_lines_are_joined_but_lists_are_not() {
+        let line = "This line was copied from a page and it goes";
+        assert_eq!(
+            sentences(&format!("{line}\r\non over here. Next.")),
+            [format!("{line} on over here."), "Next.".to_string()]
+        );
+        assert_eq!(sentences("apples\npears"), ["apples", "pears"]);
+        assert_eq!(sentences(&format!("{line}\n\non")), [line, "on"]);
+    }
 
     #[test]
     fn splits_plain_sentences() {

@@ -1,8 +1,9 @@
 //! The thread that makes sound, so that the window never waits.
 
 use super::{post, WM_WORKER};
-use crate::engine::{Engine, Style, Voice, SAMPLE_RATE};
+use crate::engine::{Engine, Style, Voice};
 use crate::player::Player;
+use crate::text::Pauses;
 use crate::wav;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,11 +16,13 @@ pub enum Job {
         text: String,
         voice: Voice,
         style: Style,
+        pauses: Pauses,
     },
     Save {
         text: String,
         voice: Voice,
         style: Style,
+        pauses: Pauses,
         path: PathBuf,
     },
 }
@@ -95,11 +98,16 @@ fn run(
     progress: &dyn Fn(f32),
 ) -> Result<News, String> {
     match job {
-        Job::Speak { text, voice, style } => {
+        Job::Speak {
+            text,
+            voice,
+            style,
+            pauses,
+        } => {
             engine.set_style(style)?;
             let mut player = Player::open().map_err(|_| "không mở được loa".to_string())?;
             let mut any = false;
-            engine.speak(&text, voice, &mut |samples| {
+            engine.speak(&text, voice, pauses, &mut |samples| {
                 any = true;
                 player.push(wav::to_pcm16(samples), stopped)
             })?;
@@ -110,28 +118,31 @@ fn run(
             text,
             voice,
             style,
+            pauses,
             path,
         } => {
             engine.set_style(style)?;
-            let mut pcm: Vec<i16> = Vec::new();
-            let mut told = 0;
-            engine.speak(&text, voice, &mut |samples| {
-                pcm.extend(wav::to_pcm16(samples));
-                if pcm.len() - told > 10 * SAMPLE_RATE as usize {
-                    told = pcm.len();
-                    progress(seconds(told));
+            let failed = |e: std::io::Error| format!("không ghi được tệp ({e})");
+            let mut file = wav::Writer::create(&path).map_err(failed)?;
+            let mut told = 0.0;
+            let mut problem = None;
+            engine.speak(&text, voice, pauses, &mut |samples| {
+                problem = file.push(&wav::to_pcm16(samples)).err();
+                if file.seconds() - told > 10.0 {
+                    told = file.seconds();
+                    progress(told);
                 }
-                !stopped()
+                problem.is_none() && !stopped()
             })?;
-            if stopped() || pcm.is_empty() {
+            if let Some(e) = problem {
+                return Err(failed(e));
+            }
+            // Dropping the unfinished file removes it.
+            if stopped() || file.seconds() == 0.0 {
                 return Ok(News::Nothing);
             }
-            wav::save(&path, &pcm).map_err(|e| format!("không ghi được tệp ({e})"))?;
-            Ok(News::Saved(path, seconds(pcm.len())))
+            let seconds = file.finish().map_err(failed)?;
+            Ok(News::Saved(path, seconds))
         }
     }
-}
-
-fn seconds(samples: usize) -> f32 {
-    samples as f32 / SAMPLE_RATE as f32
 }

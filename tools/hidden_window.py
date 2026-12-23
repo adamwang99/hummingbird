@@ -34,12 +34,14 @@ g.GetDIBits.argtypes = [w.HDC, w.HANDLE, w.UINT, w.UINT, ctypes.c_void_p, ctypes
 k.WaitForSingleObject.argtypes = k.TerminateProcess.argtypes = [w.HANDLE, w.DWORD]
 
 EDIT, VOICE, NORMAL, WHISPER, SLOWER, FASTER, READ, SAVE, OPTIONS, AUTO_UPDATE = range(100, 110)
-SPEED_TEXT, STATUS, ABOUT, UPDATE_TEXT = range(110, 114)
+SPEED_TEXT, STATUS, ABOUT, UPDATE_TEXT, INSERT_PAUSE = range(110, 115)
+SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE = 116, 117, 118
+PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE = 120, 121, 122
 FENRIR, BELLA, ADAM, MICHAEL, HEART = range(5)
 WM_SETTEXT, WM_GETTEXT, WM_CLOSE, BM_CLICK, BM_GETCHECK = 0x0C, 0x0D, 0x10, 0xF5, 0xF0
 EM_SETSEL, EM_REPLACESEL = 0xB1, 0xC2
 CB_GETCURSEL, CB_SHOWDROPDOWN, CB_GETDROPPEDSTATE = 0x147, 0x14F, 0x157
-VK_DOWN, VK_UP = 0x28, 0x26
+VK_DOWN, VK_UP, VK_RETURN = 0x28, 0x26, 0x0D
 WM_KEYDOWN, VK_TAB, VK_ESCAPE = 0x100, 0x09, 0x1B
 
 
@@ -130,6 +132,24 @@ class App:
         info.cb = ctypes.sizeof(info)
         assert u.GetGUIThreadInfo(u.GetWindowThreadProcessId(self.window, None), ctypes.byref(info))
         return info.focus
+
+    def save(self, path, seconds):
+        """Saves through the Windows dialog and waits until the file is there."""
+        u.PostMessageW(self.item(SAVE), BM_CLICK, 0, None)
+        dialog, end = None, time.time() + 10
+        while not dialog and time.time() < end:
+            dialog = u.FindWindowW("#32770", None)
+            time.sleep(0.1)
+        time.sleep(1)
+        box = dialog
+        for name in ("DUIViewWndClassName", "DirectUIHWND", "FloatNotifySink", "ComboBox", "Edit"):
+            box = u.FindWindowExW(box, None, name, None)
+            assert box, f"the save dialog has no {name}"
+        name = ctypes.create_unicode_buffer(str(path))
+        u.SendMessageW(box, WM_SETTEXT, 0, ctypes.cast(name, ctypes.c_void_p))
+        u.PostMessageW(u.GetDlgItem(dialog, 1), BM_CLICK, 0, None)
+        if seconds:
+            self.wait_text(STATUS, f"Đã lưu {os.path.basename(path)}", seconds)
 
     def voice(self):
         return u.SendMessageW(self.item(VOICE), CB_GETCURSEL, 0, None)
