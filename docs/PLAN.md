@@ -29,7 +29,8 @@ code, no ads, no account. Separate from Adam TTS.
 - Whisper and speed are edits of float32 weights in the model file (see
   `tools/reference/sacthai.py`). Byte offsets in this exact file:
   - 238153: `pred.dur_head.2.bias` [1] = 1.0813884; subtract ln(speed).
-  - 253436: `pred.out_head.bias` [88]; whisper = [1] -= 30, [50..55] += 8,
+    (274989 in the converted file that the app uses, see below.)
+  - 253436 (converted: 290272): `pred.out_head.bias` [88]; whisper = [1] -= 30, [50..55] += 8,
     [87] -= 0.5, with speed x 0.9. Whisper comes out about 8 dB quieter: add gain.
   Add a test that checks the original values at these offsets.
 - Do not split sentences after "Dr.", "St.", "p.m.", decimals and so on.
@@ -42,8 +43,14 @@ code, no ads, no account. Separate from Adam TTS.
   LayerNormalization LessOrEqual Log MatMul MatMulInteger Mod Mul Neg Pad Pow
   Range Reciprocal ReduceMean ReduceSum Reshape Round Shape Sigmoid Sin Slice
   Softmax Sqrt Squeeze Sub Tanh Transpose Unsqueeze Where (and If).
-  Not yet run: compare its sound with onnxruntime before going on. If it does not
-  work, try `tract-onnx`. Use one thread.
+  Use one thread. Works since 2026-12-23, with a converted model:
+  - rten's 8-bit product saturates on x86 without AVX512-VNNI (most PCs) and gave
+    wrong sound. `tools/convert_model.py` turns `voice-model.onnx` into
+    `voice-model-rten.onnx`, where each MatMulInteger is an exact float MatMul.
+    Do not go back to the original file in the app.
+  - Compare sample by sample only for the first half second. The model rounds its
+    own values to 8 bits, so a change of 1e-6 in the input makes onnxruntime
+    itself drift away from its own result later in the sentence.
 - Window: plain Win32 through `windows-sys`, native edit box and owner-drawn
   native buttons (keyboard and screen readers keep working), GDI+ for smooth
   shapes. Clean, light background, navy #1B2747 and gold #D89B2B, Vietnamese
@@ -57,6 +64,16 @@ code, no ads, no account. Separate from Adam TTS.
 - Settings and the last text live in %APPDATA%\Hummingbird, never touched by updates.
   HUMMINGBIRD_DATA overrides the folder for tests.
 - Command line for tests: `--say TEXT --out FILE [--voice heart] [--whisper] [--speed N]`.
+
+## Commands
+
+- Work: `cargo build --profile quick` and `cargo test --profile quick` (seconds).
+  Trial exe: `cargo build --release` (minutes), then copy it to `ban-thu\`.
+- Window: `python tools/test_window.py target/quick/Hummingbird.exe FOLDER`.
+- Updating: `python tools/test_update.py FOLDER`.
+- Engine: `cargo run --profile quick --example compare -- REFERENCE.f32 TEXT`.
+- Build with updating: set HUMMINGBIRD_FEED_URL and HUMMINGBIRD_PUBLIC_KEY (hex);
+  `examples/sign_update.rs` makes keys and feeds.
 
 ## Before anything is public
 
