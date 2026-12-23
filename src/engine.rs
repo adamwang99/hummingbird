@@ -1,6 +1,6 @@
 //! Runs the voice model: phoneme numbers in, sound samples out, in small chunks.
 
-use crate::text::{Pauses, Piece, Pronouncer};
+use crate::text::{parts, Part, Pauses, Piece, Pronouncer};
 use rten::{op_registry, Model, ModelOptions, NodeId, RunOptions, ThreadPool, Value, ValueOrView};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
@@ -207,19 +207,29 @@ impl Engine {
         pauses: Pauses,
         sink: &mut dyn FnMut(&[f32]) -> bool,
     ) -> Result<(), String> {
+        self.speak_parts(&parts(text, pauses), voice, &mut |_, sound| sink(sound))
+    }
+
+    /// As [`Engine::speak`]; `sink` also gets the part that the sound belongs to.
+    pub fn speak_parts(
+        &self,
+        parts: &[Part],
+        voice: Voice,
+        sink: &mut dyn FnMut(&Part, &[f32]) -> bool,
+    ) -> Result<(), String> {
         let voice = NdTensor::from_data([1, 224], voice.vector());
-        let pieces = crate::text::pieces(text, pauses);
-        if !pieces.iter().any(|p| matches!(p, Piece::Speech(_))) {
+        if !parts.iter().any(|p| matches!(p.piece, Piece::Speech(_))) {
             return Ok(());
         }
-        for piece in pieces {
-            let goes_on = match piece {
+        for part in parts {
+            let goes_on = match &part.piece {
                 Piece::Speech(sentence) => {
-                    self.speak_ids(&self.pronouncer.ids(&sentence), &voice, sink)?
+                    let ids = self.pronouncer.ids(sentence);
+                    self.speak_ids(&ids, &voice, &mut |sound| sink(part, sound))?
                 }
                 Piece::Pause(ms) => {
-                    let samples = ms as usize * SAMPLE_RATE as usize / 1000;
-                    sink(&vec![0.0; samples])
+                    let samples = *ms as usize * SAMPLE_RATE as usize / 1000;
+                    sink(part, &vec![0.0; samples])
                 }
             };
             if !goes_on {

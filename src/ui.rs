@@ -5,7 +5,7 @@ mod worker;
 
 use crate::engine::{Style, Voice, MAX_SPEED, MIN_SPEED};
 use crate::settings::{self, Settings, MAX_USUAL_PAUSE};
-use crate::text::{pieces, Pauses, Piece};
+use crate::text::{parts, pieces, Part, Pauses, Piece};
 use crate::update::{self, Ready};
 use crate::{wide, VERSION};
 use paint::{Look, Painter};
@@ -53,7 +53,8 @@ const PARAGRAPH_LABEL: usize = 119;
 const PARAGRAPH_LESS: usize = 120;
 const PARAGRAPH_TEXT: usize = 121;
 const PARAGRAPH_MORE: usize = 122;
-const LAST: usize = PARAGRAPH_MORE;
+const READ_FROM: usize = 123;
+const LAST: usize = READ_FROM;
 
 /// Everything that is only seen after pressing the options button.
 const IN_OPTIONS: [usize; 11] = [
@@ -85,7 +86,7 @@ const WM_UPDATE: u32 = WM_APP + 2;
 type UpdateResult = Result<Option<Ready>, String>;
 
 const MIN_WIDTH: i32 = 580;
-const MIN_HEIGHT: i32 = 400;
+const MIN_HEIGHT: i32 = 424;
 
 struct App {
     window: HWND,
@@ -94,6 +95,10 @@ struct App {
     painter: RefCell<Painter>,
     worker: Worker,
     busy: Cell<bool>,
+    /// Reading began at the cursor and not at the start.
+    from_cursor: Cell<bool>,
+    /// What was selected when reading began; none once the text was changed.
+    selection_before: Cell<Option<(usize, usize)>>,
     options_open: Cell<bool>,
     edit_focused: Cell<bool>,
     last_focus: Cell<HWND>,
@@ -164,6 +169,8 @@ pub fn run() -> Result<(), String> {
             settings: RefCell::new(settings),
             painter: RefCell::new(painter),
             busy: Cell::new(false),
+            from_cursor: Cell::new(false),
+            selection_before: Cell::new(None),
             options_open: Cell::new(false),
             edit_focused: Cell::new(false),
             last_focus: Cell::new(null_mut()),
@@ -175,9 +182,10 @@ pub fn run() -> Result<(), String> {
         SetWindowLongPtrW(window, GWLP_USERDATA, &app as *const App as isize);
         let data = &app as *const App as usize;
         SetWindowSubclass(app.control(VOICE), Some(voice_list_proc), 1, data);
+        SetWindowSubclass(app.control(EDIT), Some(edit_proc), 1, 0);
         app.painter.borrow_mut().set_dpi(first_dpi(window));
         app.apply_fonts();
-        app.size_window(620, 460);
+        app.size_window(620, 484);
         app.layout();
         if update::is_available() {
             SetTimer(window, UPDATE_TIMER, FIRST_CHECK_MS, None);
@@ -225,6 +233,23 @@ unsafe extern "system" fn window_proc(
         Some(result) => result,
         None => DefWindowProcW(window, message, wparam, lparam),
     }
+}
+
+/// The text box, except that Tab does not select everything: the cursor has a
+/// meaning here, and typing would replace the whole text.
+unsafe extern "system" fn edit_proc(
+    edit: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let result = DefSubclassProc(edit, message, wparam, lparam);
+    if message == WM_GETDLGCODE {
+        return result & !(DLGC_HASSETSEL as LRESULT);
+    }
+    result
 }
 
 /// The voice list works as Windows made it; only its closed box is drawn here.
@@ -316,6 +341,7 @@ impl App {
         add(SPEED_TEXT, "STATIC", "", SS_CENTER | SS_CENTERIMAGE);
         add(FASTER, "BUTTON", "Đọc nhanh hơn", push);
         add(READ, "BUTTON", "Đọc", push);
+        add(READ_FROM, "BUTTON", "Đọc từ con trỏ", push);
         add(SAVE, "BUTTON", "Lưu WAV", push);
         add(STATUS, "STATIC", "", SS_CENTERIMAGE | SS_ENDELLIPSIS);
         add(INSERT_PAUSE, "BUTTON", "Chèn nghỉ", push);
@@ -333,7 +359,7 @@ impl App {
         add(AUTO_UPDATE, "BUTTON", "Tự cập nhật khi có bản mới", check);
         add(UPDATE_TEXT, "STATIC", "", SS_ENDELLIPSIS);
         let about = format!(
-            "Hummingbird {VERSION}, miễn phí. Ctrl+Enter để đọc, Esc để dừng.\n\
+            "Hummingbird {VERSION}, miễn phí. Ctrl+Enter: đọc, thêm Shift: đọc từ con trỏ, Esc: dừng.\n\
              Viết [nghỉ 2s] trong văn bản để nghỉ đúng 2 giây, tối đa 60 giây.\n\
              Giọng đọc: Chotu TTS và Kokoro-82M. Phát âm: uccharan."
         );
@@ -424,7 +450,7 @@ impl App {
             left: painter.px(24),
             top: painter.px(76),
             right: r.right - painter.px(24),
-            bottom: r.bottom - painter.px(136 + options),
+            bottom: r.bottom - painter.px(160 + options),
         }
     }
 
@@ -472,10 +498,11 @@ impl App {
         }
         y += px(34 + 14);
         place(READ, card.left, y, px(130), px(44));
-        place(SAVE, card.left + px(140), y, px(100), px(44));
-        let status = card.left + px(256);
-        place(STATUS, status, y, card.right - status, px(44));
-        y += px(44 + 20);
+        place(READ_FROM, card.left + px(140), y, px(136), px(44));
+        place(SAVE, card.left + px(286), y, px(100), px(44));
+        y += px(44 + 6);
+        place(STATUS, card.left, y, card.right - card.left, px(24));
+        y += px(24 + 14);
         let mut x = card.left;
         for (id, width) in [
             (SENTENCE_LABEL, 98),
@@ -522,7 +549,7 @@ impl App {
         match message.wParam as VIRTUAL_KEY {
             VK_RETURN if ctrl => {
                 if !self.busy.get() {
-                    self.read();
+                    self.read(GetKeyState(VK_SHIFT as i32) < 0);
                 }
             }
             // An open list closes itself.
@@ -661,7 +688,10 @@ impl App {
     unsafe fn command(&self, id: usize, code: u32) {
         if id == EDIT {
             match code {
-                EN_CHANGE => self.update_scroll_bar(),
+                EN_CHANGE => {
+                    self.selection_before.set(None);
+                    self.update_scroll_bar();
+                }
                 EN_SETFOCUS | EN_KILLFOCUS => {
                     self.edit_focused.set(code == EN_SETFOCUS);
                     InvalidateRect(self.window, &self.card(), 0);
@@ -696,7 +726,8 @@ impl App {
                 }
             }
             READ if self.busy.get() => self.stop(),
-            READ => self.read(),
+            READ => self.read(false),
+            READ_FROM => self.read(true),
             SAVE => self.save_wav(),
             INSERT_PAUSE => self.insert_pause(),
             SENTENCE_LESS | SENTENCE_MORE | PARAGRAPH_LESS | PARAGRAPH_MORE => {
@@ -784,10 +815,12 @@ impl App {
 
     unsafe fn set_busy(&self, busy: bool) {
         self.busy.set(busy);
-        if busy && GetFocus() == self.control(SAVE) {
-            SetFocus(self.control(READ));
+        for id in [READ_FROM, SAVE] {
+            if busy && GetFocus() == self.control(id) {
+                SetFocus(self.control(READ));
+            }
+            EnableWindow(self.control(id), !busy as i32);
         }
-        EnableWindow(self.control(SAVE), !busy as i32);
         self.set_text(READ, if busy { "Dừng" } else { "Đọc" });
         InvalidateRect(self.control(READ), null(), 0);
     }
@@ -797,7 +830,16 @@ impl App {
         (s.voice, s.style, s.pauses)
     }
 
-    unsafe fn read(&self) {
+    /// The selected part of the text, in the units of the text box (UTF-16).
+    unsafe fn selection(&self) -> (usize, usize) {
+        let (mut start, mut end) = (0u32, 0u32);
+        let start_pointer = &raw mut start as usize;
+        let end_pointer = &raw mut end as isize;
+        SendMessageW(self.control(EDIT), EM_GETSEL, start_pointer, end_pointer);
+        (start as usize, end as usize)
+    }
+
+    unsafe fn read(&self, from_cursor: bool) {
         self.store();
         let (voice, style, pauses) = self.manner();
         let text = self.text();
@@ -806,6 +848,14 @@ impl App {
         } else {
             "Đang đọc…"
         };
+        let selection = self.selection();
+        let from = if from_cursor {
+            characters_before(&text, selection.0)
+        } else {
+            0
+        };
+        self.from_cursor.set(from_cursor);
+        self.selection_before.set(Some(selection));
         self.set_text(STATUS, note);
         self.set_busy(true);
         self.worker.send(Job::Speak {
@@ -813,6 +863,7 @@ impl App {
             voice,
             style,
             pauses,
+            from,
         });
     }
 
@@ -821,6 +872,8 @@ impl App {
             return;
         };
         let (voice, style, pauses) = self.manner();
+        self.from_cursor.set(false);
+        self.selection_before.set(None);
         self.set_text(STATUS, "Đang tạo tệp WAV…");
         self.set_busy(true);
         self.worker.send(Job::Save {
@@ -855,9 +908,45 @@ impl App {
     }
 
     unsafe fn stop(&self) {
+        let heard = self.worker.heard();
         self.worker.stop();
-        self.set_text(STATUS, "Đã dừng.");
+        let moved = heard.is_some_and(|place| self.move_cursor_to(place));
+        self.set_text(
+            STATUS,
+            if moved {
+                "Đã dừng. Bấm “Đọc từ con trỏ” để đọc tiếp câu này."
+            } else {
+                "Đã dừng."
+            },
+        );
         self.set_busy(false);
+    }
+
+    /// Shows the sentence that was being heard and puts the cursor there. Does
+    /// nothing when the text or the cursor was changed since reading began.
+    unsafe fn move_cursor_to(&self, place: usize) -> bool {
+        if self.selection_before.take() != Some(self.selection()) {
+            return false;
+        }
+        let text = self.text();
+        let all = parts(&text, self.settings.borrow().pauses);
+        // In a usual pause, which takes no place, the next sentence is up.
+        let up = |p: &&Part| p.start >= place && p.end > p.start;
+        let Some(part) = all.iter().find(up) else {
+            return false;
+        };
+        let edit = self.control(EDIT);
+        let start = units_before(&text, part.start);
+        // Without the focus the cursor cannot be seen, but a selection can. With
+        // it, a selection would be replaced by the next key.
+        let end = if GetFocus() == edit {
+            start
+        } else {
+            units_before(&text, part.end)
+        };
+        SendMessageW(edit, EM_SETSEL, start, end as isize);
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+        true
     }
 
     unsafe fn worker_event(&self, event: Event) {
@@ -872,6 +961,9 @@ impl App {
             News::Saved(path, seconds) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 (format!("Đã lưu {name} ({})", duration(seconds)), true)
+            }
+            News::Nothing if self.from_cursor.get() => {
+                ("Sau con trỏ không còn chữ nào để đọc.".to_string(), true)
             }
             News::Nothing => ("Chưa có chữ nào để đọc.".to_string(), true),
             News::Failed(e) => (format!("Không làm được: {e}"), true),
@@ -1013,6 +1105,21 @@ fn voice_label(voice: Voice) -> &'static str {
     }
 }
 
+/// The text box counts in UTF-16 units, the reader in characters.
+fn characters_before(text: &str, units: usize) -> usize {
+    let mut passed = 0;
+    text.chars()
+        .take_while(|c| {
+            passed += c.len_utf16();
+            passed <= units
+        })
+        .count()
+}
+
+fn units_before(text: &str, characters: usize) -> usize {
+    text.chars().take(characters).map(char::len_utf16).sum()
+}
+
 /// Tenths as people write them: 5 is "0,5" and 20 is "2".
 fn tenths(value: u32, comma: char) -> String {
     match value % 10 {
@@ -1048,6 +1155,16 @@ mod tests {
         assert!(looks_vietnamese("Xin chào bạn"));
         assert!(!looks_vietnamese("Wait. [nghỉ 2s] Go on."));
         assert!(!looks_vietnamese("A café, naïve “quotes” and 5 °C"));
+    }
+
+    #[test]
+    fn places_convert_both_ways() {
+        let text = "a😀é\r\nb";
+        for (characters, units) in [(0, 0), (1, 1), (2, 3), (3, 4), (5, 6), (6, 7)] {
+            assert_eq!(units_before(text, characters), units);
+            assert_eq!(characters_before(text, units), characters);
+        }
+        assert_eq!(characters_before(text, 99), 6);
     }
 
     #[test]

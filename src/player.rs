@@ -3,6 +3,8 @@
 use crate::engine::SAMPLE_RATE;
 use std::collections::VecDeque;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Media::Audio::{
     waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
@@ -19,6 +21,7 @@ struct Block {
     header: Box<WAVEHDR>,
     // Owns the memory that `header` points to.
     samples: Vec<i16>,
+    place: usize,
 }
 
 pub struct Player {
@@ -27,10 +30,12 @@ pub struct Player {
     blocks: VecDeque<Block>,
     queued: usize,
     silent: bool,
+    heard: Arc<AtomicUsize>,
 }
 
 impl Player {
-    pub fn open() -> Result<Self, String> {
+    /// `heard` always gets the place of the sound that is being heard.
+    pub fn open(heard: Arc<AtomicUsize>) -> Result<Self, String> {
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
             nChannels: 1,
@@ -64,12 +69,19 @@ impl Player {
                 queued: 0,
                 // For tests: everything runs, but nothing is heard.
                 silent: std::env::var_os("HUMMINGBIRD_SILENT").is_some(),
+                heard,
             })
         }
     }
 
-    /// Adds sound to the end. Returns false when `stopped` became true.
-    pub fn push(&mut self, mut samples: Vec<i16>, stopped: &dyn Fn() -> bool) -> bool {
+    /// Adds sound to the end; `place` says where in the text it comes from.
+    /// Returns false when `stopped` became true.
+    pub fn push(
+        &mut self,
+        mut samples: Vec<i16>,
+        place: usize,
+        stopped: &dyn Fn() -> bool,
+    ) -> bool {
         if samples.is_empty() {
             return !stopped();
         }
@@ -88,7 +100,11 @@ impl Player {
                 return false;
             }
             self.queued += samples.len();
-            self.blocks.push_back(Block { header, samples });
+            self.blocks.push_back(Block {
+                header,
+                samples,
+                place,
+            });
         }
         self.wait_until(MAX_QUEUED, stopped)
     }
@@ -122,6 +138,9 @@ impl Player {
             }
             self.queued -= front.samples.len();
             self.blocks.pop_front();
+        }
+        if let Some(playing) = self.blocks.front() {
+            self.heard.store(playing.place, Ordering::Relaxed);
         }
     }
 }

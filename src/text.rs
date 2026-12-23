@@ -92,6 +92,29 @@ pub enum Piece {
     Pause(u32),
 }
 
+/// A piece and its place in the text, counted in characters.
+///
+/// The usual pauses take no place: they start and end where the speech before
+/// them ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub piece: Piece,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The parts from the one that holds the character at `place` on, so reading
+/// begins with a whole sentence.
+pub fn from_place(mut parts: Vec<Part>, place: usize) -> Vec<Part> {
+    let first = parts.iter().position(|p| p.end > place);
+    parts.split_off(first.unwrap_or(parts.len()))
+}
+
+/// Speech and silence without their places.
+pub fn pieces(text: &str, pauses: Pauses) -> Vec<Piece> {
+    parts(text, pauses).into_iter().map(|p| p.piece).collect()
+}
+
 /// What follows a part of the text.
 #[derive(Clone, Copy, PartialEq)]
 enum End {
@@ -105,18 +128,27 @@ enum End {
 ///
 /// `[nghỉ 0.5s]`, `[pause 2s]`, `<break:500ms>` and `<break time="1.5s"/>` stand
 /// for exactly that much silence, in place of the usual pause.
-pub fn pieces(text: &str, pauses: Pauses) -> Vec<Piece> {
-    let chars: Vec<char> = text.replace("\r\n", "\n").chars().collect();
-    let mut out = Vec::new();
+pub fn parts(text: &str, pauses: Pauses) -> Vec<Part> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<Part> = Vec::new();
     // The usual pause after the last speech, not yet written down.
     let mut usual = 0;
-    let say = |part: &[char], usual: &mut u32, out: &mut Vec<Piece>| {
-        for (sentence, end) in split(part) {
+    let say = |from: usize, to: usize, usual: &mut u32, out: &mut Vec<Part>| {
+        for sentence in split(&chars[from..to]) {
             if *usual > 0 {
-                out.push(Piece::Pause(*usual));
+                let place = out.last().map_or(0, |p| p.end);
+                out.push(Part {
+                    piece: Piece::Pause(*usual),
+                    start: place,
+                    end: place,
+                });
             }
-            out.push(Piece::Speech(sentence));
-            *usual = match end {
+            out.push(Part {
+                piece: Piece::Speech(sentence.text),
+                start: from + sentence.start,
+                end: from + sentence.end,
+            });
+            *usual = match sentence.followed_by {
                 End::Sentence => pauses.sentence,
                 End::Paragraph => pauses.paragraph,
                 End::Cut => pauses.sentence.min(CUT_PAUSE_MS),
@@ -128,8 +160,12 @@ pub fn pieces(text: &str, pauses: Pauses) -> Vec<Piece> {
     while i < chars.len() {
         match pause_mark(&chars[i..]) {
             Some((length, ms)) => {
-                say(&chars[start..i], &mut usual, &mut out);
-                out.push(Piece::Pause(ms));
+                say(start, i, &mut usual, &mut out);
+                out.push(Part {
+                    piece: Piece::Pause(ms),
+                    start: i,
+                    end: i + length,
+                });
                 usual = 0;
                 i += length;
                 start = i;
@@ -137,7 +173,7 @@ pub fn pieces(text: &str, pauses: Pauses) -> Vec<Piece> {
             None => i += 1,
         }
     }
-    say(&chars[start..], &mut usual, &mut out);
+    say(start, chars.len(), &mut usual, &mut out);
     out
 }
 
@@ -182,8 +218,15 @@ fn pause_mark(chars: &[char]) -> Option<(usize, u32)> {
     Some((length, ms.min(MAX_PAUSE_MS as f64) as u32))
 }
 
+struct Sentence {
+    text: String,
+    start: usize,
+    end: usize,
+    followed_by: End,
+}
+
 /// Splits text into sentences. Parts with nothing to read are dropped.
-fn split(chars: &[char]) -> Vec<(String, End)> {
+fn split(chars: &[char]) -> Vec<Sentence> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut line = 0;
@@ -192,14 +235,16 @@ fn split(chars: &[char]) -> Vec<(String, End)> {
         let c = chars[i];
         let mut end = i + 1;
         let split = match c {
+            // Windows ends a line with both: the second one counts.
+            '\r' if chars.get(end) == Some(&'\n') => false,
             '\n' | '\r' => {
                 let wrapped = i - line >= WRAPPED_LINE
                     && chars.get(end).is_some_and(|c| c.is_lowercase());
                 line = end;
                 if !wrapped {
-                    push(&mut out, &chars[start..i]);
+                    push(&mut out, chars, start, i);
                     if let Some(last) = out.last_mut() {
-                        last.1 = End::Paragraph;
+                        last.followed_by = End::Paragraph;
                     }
                     start = end;
                 }
@@ -227,18 +272,18 @@ fn split(chars: &[char]) -> Vec<(String, End)> {
             _ => false,
         };
         if split {
-            push(&mut out, &chars[start..end]);
+            push(&mut out, chars, start, end);
             start = end;
         }
         i = end;
     }
-    push(&mut out, &chars[start..]);
+    push(&mut out, chars, start, chars.len());
     out
 }
 
-fn push(out: &mut Vec<(String, End)>, mut part: &[char]) {
-    while part.len() > MAX_CHARS {
-        let window = &part[..MAX_CHARS];
+fn push(out: &mut Vec<Sentence>, chars: &[char], mut start: usize, end: usize) {
+    while end - start > MAX_CHARS {
+        let window = &chars[start..start + MAX_CHARS];
         let cut = window
             .iter()
             .rposition(|c| matches!(c, ',' | ';' | ':' | '—'))
@@ -246,20 +291,39 @@ fn push(out: &mut Vec<(String, End)>, mut part: &[char]) {
             .or_else(|| window.iter().rposition(|c| c.is_whitespace()))
             .filter(|&p| p > 0)
             .map_or(MAX_CHARS, |p| p + 1);
-        push_whole(out, &part[..cut], End::Cut);
-        part = &part[cut..];
+        push_whole(out, chars, start, start + cut, End::Cut);
+        start += cut;
     }
-    push_whole(out, part, End::Sentence);
+    push_whole(out, chars, start, end, End::Sentence);
 }
 
-fn push_whole(out: &mut Vec<(String, End)>, part: &[char], end: End) {
-    if part.iter().any(|c| c.is_alphanumeric()) {
-        let text: String = part
-            .iter()
-            .map(|c| if c.is_whitespace() { ' ' } else { *c })
-            .collect();
-        out.push((text.trim().to_string(), end));
+fn push_whole(
+    out: &mut Vec<Sentence>,
+    chars: &[char],
+    mut start: usize,
+    mut end: usize,
+    followed_by: End,
+) {
+    if !chars[start..end].iter().any(|c| c.is_alphanumeric()) {
+        return;
     }
+    while chars[start].is_whitespace() {
+        start += 1;
+    }
+    while chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let text = chars[start..end]
+        .iter()
+        .filter(|c| **c != '\r')
+        .map(|c| if c.is_whitespace() { ' ' } else { *c })
+        .collect();
+    out.push(Sentence {
+        text,
+        start,
+        end,
+        followed_by,
+    });
 }
 
 /// Turns English text into phoneme symbols.
@@ -313,6 +377,35 @@ mod tests {
 
     fn say(text: &str) -> Piece {
         Piece::Speech(text.to_string())
+    }
+
+    #[test]
+    fn every_part_knows_its_place() {
+        let text = "  “One.” Twó 😀 is.\r\n\r\n[nghỉ 1s] Three goes on";
+        let chars: Vec<char> = text.chars().collect();
+        let at = |p: &Part| chars[p.start..p.end].iter().collect::<String>();
+        let all = parts(text, Pauses::default());
+        let places: Vec<String> = all.iter().map(at).collect();
+        assert_eq!(places, ["“One.”", "", "Twó 😀 is.", "[nghỉ 1s]", "Three goes on"]);
+        assert_eq!(all[1].start, all[0].end);
+    }
+
+    #[test]
+    fn reading_from_a_place_begins_with_its_whole_sentence() {
+        let text = "One is. Two is. [nghỉ 1s] Three is.";
+        let from = |place: usize| -> Vec<Piece> {
+            let rest = from_place(parts(text, Pauses::default()), place);
+            rest.into_iter().map(|p| p.piece).collect()
+        };
+        assert_eq!(from(0), pieces(text, Pauses::default()));
+        assert_eq!(from(3), from(0));
+        // Just after a sentence, in the gap, and inside the next one.
+        for place in [7, 8, 11] {
+            assert_eq!(from(place)[0], say("Two is."), "{place}");
+        }
+        assert_eq!(from(15), [Piece::Pause(1000), say("Three is.")]);
+        assert_eq!(from(text.chars().count()), []);
+        assert_eq!(from(9999), []);
     }
 
     #[test]

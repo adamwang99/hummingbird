@@ -37,9 +37,10 @@ EDIT, VOICE, NORMAL, WHISPER, SLOWER, FASTER, READ, SAVE, OPTIONS, AUTO_UPDATE =
 SPEED_TEXT, STATUS, ABOUT, UPDATE_TEXT, INSERT_PAUSE = range(110, 115)
 SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE = 116, 117, 118
 PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE = 120, 121, 122
+READ_FROM = 123
 FENRIR, BELLA, ADAM, MICHAEL, HEART = range(5)
 WM_SETTEXT, WM_GETTEXT, WM_CLOSE, BM_CLICK, BM_GETCHECK = 0x0C, 0x0D, 0x10, 0xF5, 0xF0
-EM_SETSEL, EM_REPLACESEL = 0xB1, 0xC2
+EM_GETSEL, EM_SETSEL, EM_REPLACESEL = 0xB0, 0xB1, 0xC2
 CB_GETCURSEL, CB_SHOWDROPDOWN, CB_GETDROPPEDSTATE = 0x147, 0x14F, 0x157
 VK_DOWN, VK_UP, VK_RETURN = 0x28, 0x26, 0x0D
 WM_KEYDOWN, VK_TAB, VK_ESCAPE = 0x100, 0x09, 0x1B
@@ -133,6 +134,13 @@ class App:
         assert u.GetGUIThreadInfo(u.GetWindowThreadProcessId(self.window, None), ctypes.byref(info))
         return info.focus
 
+    def select(self, start, end=None):
+        u.SendMessageW(self.item(EDIT), EM_SETSEL, start, start if end is None else end)
+
+    def selected(self):
+        both = u.SendMessageW(self.item(EDIT), EM_GETSEL, 0, None)
+        return both & 0xFFFF, both >> 16 & 0xFFFF
+
     def save(self, path, seconds):
         """Saves through the Windows dialog and waits until the file is there."""
         u.PostMessageW(self.item(SAVE), BM_CLICK, 0, None)
@@ -175,6 +183,14 @@ class App:
                 return True
             time.sleep(0.02)
         raise AssertionError(f"{part!r} did not appear, but {self.text(control)!r}")
+
+    def lasted(self, start):
+        """Seconds from `start()` to the end of the reading."""
+        began = time.time()
+        start()
+        assert self.text(READ) == "Dừng"
+        self.wait_text(READ, "Đọc", 60)
+        return time.time() - began
 
     def close(self, seconds=10):
         u.PostMessageW(self.window, WM_CLOSE, 0, None)

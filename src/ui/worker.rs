@@ -3,10 +3,10 @@
 use super::{post, WM_WORKER};
 use crate::engine::{Engine, Style, Voice};
 use crate::player::Player;
-use crate::text::Pauses;
+use crate::text::{from_place, parts, Pauses};
 use crate::wav;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::HWND;
@@ -17,6 +17,8 @@ pub enum Job {
         voice: Voice,
         style: Style,
         pauses: Pauses,
+        /// The character to begin at.
+        from: usize,
     },
     Save {
         text: String,
@@ -46,7 +48,12 @@ pub struct Worker {
     jobs: Sender<(u32, Job)>,
     /// The number of the job that may run. Changing it stops the present one.
     current: Arc<AtomicU32>,
+    /// Where in the text the sound that is being heard comes from.
+    heard: Arc<AtomicUsize>,
 }
+
+/// No sound has been heard yet.
+const NOWHERE: usize = usize::MAX;
 
 impl Worker {
     /// Starts the thread, which loads the voice at once.
@@ -54,6 +61,8 @@ impl Worker {
         let (jobs, inbox) = channel::<(u32, Job)>();
         let current = Arc::new(AtomicU32::new(0));
         let latest = current.clone();
+        let heard = Arc::new(AtomicUsize::new(NOWHERE));
+        let place = heard.clone();
         let window = window as isize;
         std::thread::spawn(move || {
             let mut engine = Engine::new(style);
@@ -63,7 +72,7 @@ impl Worker {
                     continue;
                 }
                 let news = match &mut engine {
-                    Ok(engine) => run(engine, job, &stopped, &|seconds| {
+                    Ok(engine) => run(engine, job, &place, &stopped, &|seconds| {
                         let news = News::Progress(seconds);
                         post(window, WM_WORKER, Event { job: number, news });
                     })
@@ -73,10 +82,20 @@ impl Worker {
                 post(window, WM_WORKER, Event { job: number, news });
             }
         });
-        Self { jobs, current }
+        Self {
+            jobs,
+            current,
+            heard,
+        }
+    }
+
+    /// The start of the sentence or pause that is being heard, in characters.
+    pub fn heard(&self) -> Option<usize> {
+        Some(self.heard.load(Ordering::Relaxed)).filter(|p| *p != NOWHERE)
     }
 
     pub fn send(&self, job: Job) {
+        self.heard.store(NOWHERE, Ordering::Relaxed);
         let number = self.current.fetch_add(1, Ordering::Relaxed) + 1;
         // The thread only ends together with the program.
         let _ = self.jobs.send((number, job));
@@ -94,6 +113,7 @@ impl Worker {
 fn run(
     engine: &mut Engine,
     job: Job,
+    heard: &Arc<AtomicUsize>,
     stopped: &dyn Fn() -> bool,
     progress: &dyn Fn(f32),
 ) -> Result<News, String> {
@@ -103,13 +123,15 @@ fn run(
             voice,
             style,
             pauses,
+            from,
         } => {
             engine.set_style(style)?;
-            let mut player = Player::open().map_err(|_| "không mở được loa".to_string())?;
+            let mut player = Player::open(heard.clone()).map_err(|_| "không mở được loa".to_string())?;
             let mut any = false;
-            engine.speak(&text, voice, pauses, &mut |samples| {
+            let parts = from_place(parts(&text, pauses), from);
+            engine.speak_parts(&parts, voice, &mut |part, samples| {
                 any = true;
-                player.push(wav::to_pcm16(samples), stopped)
+                player.push(wav::to_pcm16(samples), part.start, stopped)
             })?;
             player.finish(stopped);
             Ok(if any { News::Spoken } else { News::Nothing })

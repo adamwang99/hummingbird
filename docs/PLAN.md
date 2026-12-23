@@ -43,6 +43,9 @@ code, no ads, no account. Separate from Adam TTS.
 - Pauses use the marks of Adam TTS: `[nghỉ 0.5s]`, `[pause 2s]`, `<break:500ms>`,
   `<break time="1.5s"/>`, up to 60 s. A mark replaces the usual pause. The usual
   pauses after a sentence (0.2 s) and a paragraph (0.5 s) are in the options.
+- Reading from the cursor begins with the whole sentence that holds it. Stopping
+  puts the cursor at the sentence being heard, unless the text or the cursor was
+  changed since reading began.
 
 ## Design
 

@@ -1,4 +1,4 @@
-"""Checks the real window: `python tools/test_window.py EXE WORK_FOLDER [PICTURE.png]`.
+"""Checks the real window: `python tools/test_window.py EXE WORK_FOLDER [PICTURE.png [STOPPED.png]]`.
 
 Runs on an invisible desktop and makes no sound (see hidden_window.py).
 """
@@ -42,14 +42,14 @@ with App(exe, data) as app:
     app.click(READ)
     time.sleep(1)
     app.click(READ)
-    assert app.text(STATUS) == "Đã dừng." and app.text(READ) == "Đọc"
+    assert app.text(STATUS).startswith("Đã dừng.") and app.text(READ) == "Đọc"
     app.type("Again.")
     app.click(READ)
     app.wait_text(STATUS, "Đã đọc xong", 10)
     passed("stops at once and reads again")
 
     assert app.focus() == app.item(READ)
-    order = [SAVE, INSERT_PAUSE, OPTIONS, EDIT, VOICE, NORMAL, SLOWER, FASTER, READ, SAVE, INSERT_PAUSE, OPTIONS, EDIT]
+    order = [READ_FROM, SAVE, INSERT_PAUSE, OPTIONS, EDIT, VOICE, NORMAL, SLOWER, FASTER, READ, READ_FROM, SAVE, INSERT_PAUSE, OPTIONS, EDIT]
     for control in order:
         app.press(VK_TAB)
         assert app.focus() == app.item(control), control
@@ -63,7 +63,7 @@ with App(exe, data) as app:
     app.click(READ)
     time.sleep(0.5)
     app.press(VK_ESCAPE)
-    assert app.text(STATUS) == "Đã dừng."
+    assert app.text(STATUS).startswith("Đã dừng.")
     passed("Tab visits every control and Esc stops, without closing the window")
 
     app.type(" ... ")
@@ -117,6 +117,51 @@ with App(exe, data) as app:
     app.click(OPTIONS)
     passed("pauses are inserted at the cursor and set in the options")
 
+    first, second_one, third = "The first sentence is here.", "Then “two” 😀 comes.", "Now three."
+    text = f"{first}\r\n\r\n{second_one} [nghỉ 4s] {third}"
+    units = lambda t: len(t.encode("utf-16-le")) // 2
+    second_at = units(first) + 4
+    app.type(text)
+    everything = app.lasted(lambda: app.click(READ))
+    app.select(units(text) - 4)
+    rest = app.lasted(lambda: app.click(READ_FROM))
+    assert rest < everything - 4, (rest, everything)
+    app.select(units(text))
+    app.click(READ_FROM)
+    app.wait_text(STATUS, "Sau con trỏ không còn", 5)
+    passed(f"reads from the cursor: {rest:.1f} s in place of {everything:.1f} s")
+
+    # Stops in the four seconds of silence, which are long enough to hit.
+    app.select(0)
+    app.click(READ)
+    time.sleep(everything - rest - 1.5)
+    app.click(READ)
+    mark = text.index("[nghỉ")
+    assert app.selected() == (units(text[:mark]), units(text[: mark + 9])), app.selected()
+    app.select(second_at + 5)
+    app.click(READ_FROM)
+    time.sleep(0.5)
+    if len(sys.argv) > 4:
+        app.picture(sys.argv[4].replace(".png", "-reading.png"))
+    app.click(READ)
+    assert app.selected() == (second_at, second_at + units(second_one)), app.selected()
+    if len(sys.argv) > 4:
+        app.picture(sys.argv[4])
+    passed("stopping puts the cursor at what was being heard")
+
+    app.click(READ_FROM)
+    time.sleep(0.4)
+    app.select(3)
+    app.click(READ)
+    assert app.selected() == (3, 3) and app.text(STATUS) == "Đã dừng."
+    app.click(READ)
+    time.sleep(0.4)
+    app.type("Changed meanwhile. And more.")
+    app.select(8)
+    app.click(READ)
+    assert app.selected() == (8, 8)
+    passed("a cursor or text changed while reading is left alone")
+
     # About eight minutes of sound: long enough to notice what does not scale.
     sentence = "The old man rowed his little boat to the middle of the river, and listened."
     app.type("\r\n".join([sentence + " [nghỉ 1s] " + sentence] * 45))
@@ -132,7 +177,7 @@ with App(exe, data) as app:
     app.click(READ)
     time.sleep(1)
     app.click(READ)
-    assert app.text(STATUS) == "Đã dừng."
+    assert app.text(STATUS).startswith("Đã dừng.")
     passed("long text starts and stops at once")
 
     app.type("Xin chào bạn.")
