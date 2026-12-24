@@ -1,6 +1,6 @@
 # What changed
 
-## 1.1.0 (not released yet)
+## 1.1.0 (2026-12-24)
 
 Scripts and AI agents can now make voice-overs with Hummingbird.
 
