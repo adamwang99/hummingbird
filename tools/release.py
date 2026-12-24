@@ -12,6 +12,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -25,6 +27,18 @@ def run(*command, **env):
     if done.returncode:
         sys.exit(f"failed: {command[0]} {command[1]}")
     return done.stdout.strip()
+
+
+def wait_for(url, content):
+    """GitHub needs a moment until everybody gets a new release."""
+    for _ in range(24):
+        try:
+            if urllib.request.urlopen(url, timeout=30).read() == content:
+                return
+        except urllib.error.HTTPError:
+            pass
+        time.sleep(5)
+    sys.exit("released, but the public feed is still not the new one: look at it by hand")
 
 
 def main():
@@ -67,8 +81,7 @@ def main():
         papers = [ROOT / name for name in ("LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt")]
         run("gh", "release", "create", tag, exe, update, *papers, "-R", REPOSITORY, "--target", "main",
             "--title", f"Hummingbird {version}", "--notes", notes[1].strip())
-        got = urllib.request.urlopen(feed, timeout=30).read()
-        assert got == update.read_bytes(), "the public feed is not the new one yet"
+        wait_for(feed, update.read_bytes())
         print("published:", f"https://github.com/{REPOSITORY}/releases/tag/{tag}")
 
 
