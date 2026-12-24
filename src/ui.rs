@@ -5,7 +5,7 @@ mod worker;
 
 use crate::engine::{Style, Voice, MAX_SPEED, MIN_SPEED};
 use crate::settings::{self, Settings, MAX_USUAL_PAUSE};
-use crate::text::{parts, pieces, Part, Pauses, Piece};
+use crate::text::{looks_foreign, parts, Part, Pauses};
 use crate::update::{self, Ready};
 use crate::{wide, VERSION};
 use paint::{Look, Painter, Under, SKY_HEIGHT};
@@ -1293,32 +1293,9 @@ fn duration(seconds: f32) -> String {
     }
 }
 
-/// Letters that English text practically never has: the Vietnamese ones and all
-/// other alphabets, but not signs such as ™. Pause marks do not count.
-fn looks_foreign(text: &str) -> bool {
-    let foreign = |c: char| {
-        matches!(c, 'ă' | 'Ă' | 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư')
-            || c >= '\u{400}'
-                && c.is_alphabetic()
-                && !matches!(c, '\u{2000}'..='\u{2fff}' | '\u{fb00}'..='\u{fb06}')
-    };
-    pieces(text, Pauses::default())
-        .iter()
-        .any(|p| matches!(p, Piece::Speech(s) if s.chars().any(foreign)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn other_languages_are_noticed_and_english_is_not() {
-        assert!(looks_foreign("Xin chào bạn"));
-        assert!(looks_foreign("Привет"));
-        assert!(!looks_foreign("Eﬃcient ﬁles™ at 300 K"));
-        assert!(!looks_foreign("Wait. [nghỉ 2s] Go on."));
-        assert!(!looks_foreign("A café, naïve “quotes” and 5 °C"));
-    }
 
     #[test]
     fn places_convert_both_ways() {

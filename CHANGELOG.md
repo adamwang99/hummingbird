@@ -1,5 +1,17 @@
 # What changed
 
+## 1.1.0 (not released yet)
+
+Scripts and AI agents can now make voice-overs with Hummingbird.
+
+- `--file` reads a text file of any length into a WAV file
+- `--sentence-pause` and `--paragraph-pause` set the usual pauses
+- `--help` and `--voices` explain the program, and there is a
+  [guide for agents](https://github.com/adamwang99/hummingbird/blob/main/docs/AGENT-GUIDE.md)
+- The answer tells the full path and the length of the sound
+- Mistakes are explained in the console; text that is not English gets a warning
+- The name of the sound file must now end in `.wav`
+
 ## 1.0.0 (2026-12-24)
 
 The first release. Natural English speech in one 9.5 MB file, free forever and

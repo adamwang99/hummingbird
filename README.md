@@ -49,11 +49,18 @@ publisher certificate.
 Your text and settings are in `%APPDATA%\Hummingbird`. The first start of a new
 version puts a copy of them in the folder `backup` there.
 
-## From the command line
+## For scripts and AI agents
 
+Hummingbird turns a text file into a WAV file without opening its window. This
+needs version 1.1.0 or newer.
+
+```powershell
+.\Hummingbird.exe --file script.txt --out voice.wav --voice bella | Out-Host
 ```
-Hummingbird.exe --say "Hello there." --out hello.wav --voice bella --speed 1.1
-```
+
+It answers with the full path and the length of the sound. `--help` shows
+everything, `--voices` lists the voices, and the
+[guide for agents](docs/AGENT-GUIDE.md) is one page to give to your agent.
 
 ## Build it
 

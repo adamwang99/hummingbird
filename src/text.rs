@@ -362,6 +362,20 @@ pub fn symbols_to_ids(ipa: &str) -> Vec<i32> {
     ids
 }
 
+/// Letters that English text practically never has: the Vietnamese ones and all
+/// other alphabets, but not signs such as ™. Pause marks do not count.
+pub fn looks_foreign(text: &str) -> bool {
+    let foreign = |c: char| {
+        matches!(c, 'ă' | 'Ă' | 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư')
+            || c >= '\u{400}'
+                && c.is_alphabetic()
+                && !matches!(c, '\u{2000}'..='\u{2fff}' | '\u{fb00}'..='\u{fb06}')
+    };
+    pieces(text, Pauses::default())
+        .iter()
+        .any(|p| matches!(p, Piece::Speech(s) if s.chars().any(foreign)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +548,14 @@ mod tests {
         assert_eq!(parts.join(" "), text.trim());
         let solid = "a".repeat(1000);
         assert_eq!(sentences(&solid).concat(), solid);
+    }
+
+    #[test]
+    fn other_languages_are_noticed_and_english_is_not() {
+        assert!(looks_foreign("Xin chào bạn"));
+        assert!(looks_foreign("Привет"));
+        assert!(!looks_foreign("Eﬃcient ﬁles™ at 300 K"));
+        assert!(!looks_foreign("Wait. [nghỉ 2s] Go on."));
+        assert!(!looks_foreign("A café, naïve “quotes” and 5 °C"));
     }
 }

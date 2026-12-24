@@ -73,7 +73,11 @@ code, no ads, no account.
   Tests use a throwaway key and a feed on the same computer.
 - Settings and the last text live in %APPDATA%\Hummingbird, never touched by updates.
   HUMMINGBIRD_DATA overrides the folder for tests.
-- Command line for tests: `--say TEXT --out FILE [--voice heart] [--whisper] [--speed N]`.
+- Command line for scripts and agents, one file per call: see `--help` and
+  `docs/AGENT-GUIDE.md`. No API, no MCP server and no batch runs, as the owner
+  decided.
+- The exe is a window program, so that no console flashes up. It attaches to the
+  console of its caller to print, but PowerShell only waits for it behind a pipe.
 
 ## Commands
 
