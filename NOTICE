@@ -1,0 +1,29 @@
+Hummingbird
+Copyright 2026 Adam Wang (Adam Uses AI)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Speech model and voices
+-----------------------
+
+assets/voice-model.onnx is Chotu TTS v0.3 by KingNish, Apache License 2.0.
+assets/voice-model-rten.onnx is the same model, changed by
+tools/convert_model.py: its 8-bit multiplications are done in floating point and
+four weights have fewer dimensions.
+
+The voices in assets/*.bin are from Kokoro-82M by hexgrad
+(https://huggingface.co/hexgrad/Kokoro-82M), Apache License 2.0.
+
+Pronunciation
+-------------
+
+assets/kokoro-en-us.ucd and the library uccharan, Copyright 2026 Abhinav Gautam
+and the uccharan contributors, Apache License 2.0. It holds the dictionaries of
+misaki by hexgrad, Apache License 2.0, and data from the CMU Pronouncing
+Dictionary. The notices of uccharan, with that of the dictionary, are in
+THIRD-PARTY-LICENSES.txt.
+
+Libraries
+---------
+
+Their licences are in THIRD-PARTY-LICENSES.txt.
