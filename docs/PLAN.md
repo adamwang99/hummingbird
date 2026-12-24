@@ -70,8 +70,9 @@ code, no ads, no account. Separate from Adam TTS.
 - Sound: waveOut, playing while it is still being made. Save as WAV.
 - Update: WinHTTP + BCrypt SHA-256 + ed25519 signature over version, size and
   hash. Look 10 s after start and every 6 h, download beside the exe, swap on
-  close with the old exe kept until the next start. Can be switched off. The feed
-  address and public key are given at build time; without them updating is off.
+  close or with "Restart now", with the old exe kept until the next start. Can be
+  switched off. The feed is `update.txt` of the newest GitHub release; the public
+  key is given at build time and without it updating is off.
   For the trial, test with a throwaway key and a local feed.
 - Settings and the last text live in %APPDATA%\Hummingbird, never touched by updates.
   HUMMINGBIRD_DATA overrides the folder for tests.
@@ -84,12 +85,13 @@ code, no ads, no account. Separate from Adam TTS.
 - Window: `python tools/test_window.py target/quick/Hummingbird.exe FOLDER`.
 - Updating: `python tools/test_update.py FOLDER`.
 - Engine: `cargo run --profile quick --example compare -- REFERENCE.f32 TEXT`.
-- Build with updating: set HUMMINGBIRD_FEED_URL and HUMMINGBIRD_PUBLIC_KEY (hex);
-  `examples/sign_update.rs` makes keys and feeds.
+- Release: raise the version in Cargo.toml, commit, push, then
+  `python tools/release.py KEY_FILE --publish`. Without `--publish` it only makes
+  the files. `examples/sign_update.rs` makes keys.
+- Pictures: `python tools/make_art.py` (window), `python tools/make_banner.py`.
 
 ## Before anything is public
 
-- NOTICE with credits: Chotu TTS, Kokoro-82M, uccharan (with misaki and CMUdict), rten.
 - A real signing key made with the owner; never in the repository.
 - Prove an upgrade 1.0.0 -> 1.0.1 on the real channel.
 - Commits use the GitHub noreply address for author and committer.
@@ -120,3 +122,14 @@ committed and pushed to the private repository.
   Stop only programs you started.
 - Do not change Adam TTS (`D:\ChickenTTS-rs`, `D:\ChickenTTS-nghe-thu`) or its keys.
 - Check author and committer before each push.
+
+## The owner's wishes of 2026-12-24
+
+- The window is in English only. Marks such as `[nghỉ 1s]` in old texts still work.
+- Few, grouped buttons; Settings and About open one panel in turn.
+- A hummingbird as the background; an About like in the owner's other programs.
+- Updates come by themselves when the repository has a new release, and never
+  touch the text or the settings: these are in %APPDATA%, and the first start of
+  another version copies them to `backup` before anything is saved.
+- Say it with: tiny, for modest PCs, fast, free forever, 100% local. Only with
+  measured numbers (`docs/MARKETING.md`).

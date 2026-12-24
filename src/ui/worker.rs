@@ -126,7 +126,7 @@ fn run(
             from,
         } => {
             engine.set_style(style)?;
-            let mut player = Player::open(heard.clone()).map_err(|_| "không mở được loa".to_string())?;
+            let mut player = Player::open(heard.clone()).map_err(|_| "no speakers could be opened".to_string())?;
             let mut any = false;
             let parts = from_place(parts(&text, pauses), from);
             engine.speak_parts(&parts, voice, &mut |part, samples| {
@@ -144,7 +144,7 @@ fn run(
             path,
         } => {
             engine.set_style(style)?;
-            let failed = |e: std::io::Error| format!("không ghi được tệp ({e})");
+            let failed = |e: std::io::Error| format!("the file could not be written ({e})");
             let mut file = wav::Writer::create(&path).map_err(failed)?;
             let mut told = 0.0;
             let mut problem = None;

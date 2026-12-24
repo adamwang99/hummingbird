@@ -31,13 +31,14 @@ g.CreateCompatibleBitmap.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int]
 g.SelectObject.argtypes = [w.HDC, w.HANDLE]
 g.DeleteObject.argtypes = [w.HANDLE]
 g.GetDIBits.argtypes = [w.HDC, w.HANDLE, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT]
+k.OpenProcess.restype = w.HANDLE
 k.WaitForSingleObject.argtypes = k.TerminateProcess.argtypes = [w.HANDLE, w.DWORD]
 
 EDIT, VOICE, NORMAL, WHISPER, SLOWER, FASTER, READ, SAVE, OPTIONS, AUTO_UPDATE = range(100, 110)
 SPEED_TEXT, STATUS, ABOUT, UPDATE_TEXT, INSERT_PAUSE = range(110, 115)
 SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE = 116, 117, 118
 PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE = 120, 121, 122
-READ_FROM = 123
+READ_FROM, ABOUT_BUTTON, UPDATE_NOW, HELP, ABOUT_TITLE, WEBSITE, YOUTUBE, GITHUB, EMAIL = range(123, 132)
 FENRIR, BELLA, ADAM, MICHAEL, HEART = range(5)
 WM_SETTEXT, WM_GETTEXT, WM_CLOSE, BM_CLICK, BM_GETCHECK = 0x0C, 0x0D, 0x10, 0xF5, 0xF0
 EM_GETSEL, EM_SETSEL, EM_REPLACESEL = 0xB0, 0xB1, 0xC2
@@ -157,7 +158,7 @@ class App:
         u.SendMessageW(box, WM_SETTEXT, 0, ctypes.cast(name, ctypes.c_void_p))
         u.PostMessageW(u.GetDlgItem(dialog, 1), BM_CLICK, 0, None)
         if seconds:
-            self.wait_text(STATUS, f"Đã lưu {os.path.basename(path)}", seconds)
+            self.wait_text(STATUS, f"Saved {os.path.basename(path)}", seconds)
 
     def voice(self):
         return u.SendMessageW(self.item(VOICE), CB_GETCURSEL, 0, None)
@@ -188,9 +189,32 @@ class App:
         """Seconds from `start()` to the end of the reading."""
         began = time.time()
         start()
-        assert self.text(READ) == "Dừng"
-        self.wait_text(READ, "Đọc", 60)
+        assert self.text(READ) == "Stop"
+        self.wait_text(READ, "Read", 60)
         return time.time() - began
+
+    def size(self):
+        r = w.RECT()
+        u.GetWindowRect(self.window, ctypes.byref(r))
+        return r.right - r.left, r.bottom - r.top
+
+    def shown(self, control):
+        return bool(u.IsWindowVisible(self.item(control)))
+
+    def follow(self, seconds=10):
+        """Goes on with the program that took the place of this one."""
+        assert self.ended(seconds), f"the old program did not close: {self.text(UPDATE_TEXT)}"
+        end = time.time() + seconds
+        while time.time() < end:
+            self.window = u.FindWindowW("HummingbirdWindow", None)
+            if self.window and u.IsWindowVisible(self.window):
+                pid = w.DWORD()
+                u.GetWindowThreadProcessId(self.window, ctypes.byref(pid))
+                # Wait for it and, if need be, end it.
+                self.process, self.pid = w.HANDLE(k.OpenProcess(0x100001, False, pid)), pid.value
+                return
+            time.sleep(0.05)
+        raise AssertionError("no new window appeared")
 
     def close(self, seconds=10):
         u.PostMessageW(self.window, WM_CLOSE, 0, None)

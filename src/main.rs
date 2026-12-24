@@ -12,7 +12,7 @@ fn main() -> ExitCode {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let result = if args.is_empty() {
-        ui::run()
+        ui::run().inspect_err(|e| ui::show_error(e))
     } else {
         say(&args)
     };

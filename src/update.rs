@@ -22,15 +22,19 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 
-/// Both are given at build time. Without them updating is off.
-const FEED_URL: Option<&str> = option_env!("HUMMINGBIRD_FEED_URL");
+/// The newest release of the repository; tests give another address.
+const FEED_URL: &str = match option_env!("HUMMINGBIRD_FEED_URL") {
+    Some(url) => url,
+    None => "https://github.com/adamwang99/hummingbird/releases/latest/download/update.txt",
+};
+/// Given at build time. Without it updating is off.
 const PUBLIC_KEY: Option<&str> = option_env!("HUMMINGBIRD_PUBLIC_KEY");
 
 const MAX_FEED: usize = 16 * 1024;
 const MAX_EXE: usize = 64 * 1024 * 1024;
 
 pub fn is_available() -> bool {
-    FEED_URL.is_some() && PUBLIC_KEY.is_some()
+    PUBLIC_KEY.is_some()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -145,11 +149,11 @@ pub struct Ready {
 
 /// Looks for a newer version and downloads it beside the exe.
 pub fn check_and_download() -> Result<Option<Ready>, String> {
-    let (Some(feed_url), Some(key)) = (FEED_URL, PUBLIC_KEY) else {
+    let Some(key) = PUBLIC_KEY else {
         return Ok(None);
     };
     let key = from_hex(key).ok_or("bad public key in this build")?;
-    let feed = http_get(feed_url, MAX_FEED)?;
+    let feed = http_get(FEED_URL, MAX_FEED)?;
     let feed = String::from_utf8(feed).map_err(|_| "the feed is not text")?;
     let Some(release) = check_feed(&feed, &key, crate::VERSION)? else {
         return Ok(None);
@@ -200,10 +204,21 @@ impl Ready {
 
 /// Removes what an earlier run left beside the exe.
 pub fn clean_up() {
-    if let Ok(exe) = std::env::current_exe() {
-        for ending in [".old", ".new"] {
-            let _ = fs::remove_file(beside(&exe, ending));
-        }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = fs::remove_file(beside(&exe, ".new"));
+    let old = beside(&exe, ".old");
+    if old.exists() {
+        // After "Restart now" the old program may still be closing.
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                if fs::remove_file(&old).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
     }
 }
 

@@ -8,7 +8,7 @@ use crate::settings::{self, Settings, MAX_USUAL_PAUSE};
 use crate::text::{parts, pieces, Part, Pauses, Piece};
 use crate::update::{self, Ready};
 use crate::{wide, VERSION};
-use paint::{Look, Painter};
+use paint::{Look, Painter, Under, SKY_HEIGHT};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use worker::{Event, Job, Worker};
 
@@ -54,10 +54,17 @@ const PARAGRAPH_LESS: usize = 120;
 const PARAGRAPH_TEXT: usize = 121;
 const PARAGRAPH_MORE: usize = 122;
 const READ_FROM: usize = 123;
-const LAST: usize = READ_FROM;
+const ABOUT_BUTTON: usize = 124;
+const UPDATE_NOW: usize = 125;
+const HELP: usize = 126;
+const ABOUT_TITLE: usize = 127;
+const WEBSITE: usize = 128;
+const YOUTUBE: usize = 129;
+const GITHUB: usize = 130;
+const EMAIL: usize = 131;
+const LAST: usize = EMAIL;
 
-/// Everything that is only seen after pressing the options button.
-const IN_OPTIONS: [usize; 11] = [
+const IN_SETTINGS: [usize; 12] = [
     SENTENCE_LABEL,
     SENTENCE_LESS,
     SENTENCE_TEXT,
@@ -68,9 +75,30 @@ const IN_OPTIONS: [usize; 11] = [
     PARAGRAPH_MORE,
     AUTO_UPDATE,
     UPDATE_TEXT,
-    ABOUT,
+    UPDATE_NOW,
+    HELP,
 ];
-const OPTIONS_HEIGHT: i32 = 158;
+const IN_ABOUT: [usize; 6] = [ABOUT_TITLE, ABOUT, WEBSITE, YOUTUBE, GITHUB, EMAIL];
+const LINKS: [(usize, &str, &str); 4] = [
+    (WEBSITE, "Website", "https://adamusesai.com"),
+    (YOUTUBE, "YouTube", "https://www.youtube.com/@adamdungai"),
+    (GITHUB, "GitHub", "https://github.com/adamwang99/hummingbird"),
+    (EMAIL, "Email", "mailto:hello@adamusesai.com"),
+];
+
+/// What is open below the buttons.
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Closed,
+    Settings,
+    About,
+}
+
+/// The room an open panel takes, and the box itself.
+const PANEL_HEIGHT: i32 = 170;
+const PANEL_BOX: i32 = 156;
+/// The room for the controls below the text.
+const CONTROLS_HEIGHT: i32 = 154;
 /// The pauses in the menu, in tenths of a second.
 const PAUSE_MENU: [u32; 7] = [3, 5, 10, 20, 30, 50, 100];
 const PAUSE_STEP: u32 = 100;
@@ -85,8 +113,8 @@ const WM_WORKER: u32 = WM_APP + 1;
 const WM_UPDATE: u32 = WM_APP + 2;
 type UpdateResult = Result<Option<Ready>, String>;
 
-const MIN_WIDTH: i32 = 580;
-const MIN_HEIGHT: i32 = 424;
+const MIN_WIDTH: i32 = 624;
+const MIN_HEIGHT: i32 = 440;
 
 struct App {
     window: HWND,
@@ -99,12 +127,25 @@ struct App {
     from_cursor: Cell<bool>,
     /// What was selected when reading began; none once the text was changed.
     selection_before: Cell<Option<(usize, usize)>>,
-    options_open: Cell<bool>,
+    panel: Cell<Panel>,
+    /// How much taller the window became for the panel, in pixels.
+    grown: Cell<i32>,
     edit_focused: Cell<bool>,
     last_focus: Cell<HWND>,
     checking: Cell<bool>,
+    /// "Check now" was pressed: the answer counts even with updating off.
+    asked: Cell<bool>,
     ready: RefCell<Option<Ready>>,
     closed: Cell<bool>,
+    /// Held while this window is the only one for its data.
+    only_one: HANDLE,
+}
+
+/// Tells why the program cannot start.
+pub fn show_error(problem: &str) {
+    let text = wide(&format!("Hummingbird could not start: {problem}"));
+    // SAFETY: both strings outlive the call.
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), wide(TITLE).as_ptr(), MB_ICONERROR) };
 }
 
 /// Opens the window and runs until it closes.
@@ -117,12 +158,14 @@ pub fn run() -> Result<(), String> {
             .to_string_lossy()
             .to_lowercase()
             .replace(['\\', '/'], "|");
-        CreateMutexW(null(), 0, wide(&format!("Local\\Hummingbird:{key}")).as_ptr());
+        let only_one = CreateMutexW(null(), 0, wide(&format!("Local\\Hummingbird:{key}")).as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             show_running_window();
             return Ok(());
         }
         update::clean_up();
+        let (settings, text) = settings::load(&folder)
+            .map_err(|e| format!("your settings and text cannot be read now ({e})"))?;
         InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_STANDARD_CLASSES,
@@ -161,7 +204,6 @@ pub fn run() -> Result<(), String> {
         if window.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let (settings, text) = settings::load(&folder);
         let app = App {
             window,
             folder,
@@ -171,12 +213,15 @@ pub fn run() -> Result<(), String> {
             busy: Cell::new(false),
             from_cursor: Cell::new(false),
             selection_before: Cell::new(None),
-            options_open: Cell::new(false),
+            panel: Cell::new(Panel::Closed),
+            grown: Cell::new(0),
             edit_focused: Cell::new(false),
             last_focus: Cell::new(null_mut()),
             checking: Cell::new(false),
+            asked: Cell::new(false),
             ready: RefCell::new(None),
             closed: Cell::new(false),
+            only_one,
         };
         app.create_controls(&text);
         SetWindowLongPtrW(window, GWLP_USERDATA, &app as *const App as isize);
@@ -185,7 +230,7 @@ pub fn run() -> Result<(), String> {
         SetWindowSubclass(app.control(EDIT), Some(edit_proc), 1, 0);
         app.painter.borrow_mut().set_dpi(first_dpi(window));
         app.apply_fonts();
-        app.size_window(620, 484);
+        app.size_window(640, 540);
         app.layout();
         if update::is_available() {
             SetTimer(window, UPDATE_TIMER, FIRST_CHECK_MS, None);
@@ -334,36 +379,45 @@ impl App {
         // Real radio buttons: arrow keys work and screen readers say which is on.
         let first = WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON as u32;
         let other = BS_AUTORADIOBUTTON as u32;
-        add(NORMAL, "BUTTON", "Bình thường", first);
-        add(WHISPER, "BUTTON", "Thì thầm", other);
+        add(NORMAL, "BUTTON", "Normal", first);
+        add(WHISPER, "BUTTON", "Whisper", other);
         let push = WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON as u32;
-        add(SLOWER, "BUTTON", "Đọc chậm hơn", push);
+        add(SLOWER, "BUTTON", "Slower", push);
         add(SPEED_TEXT, "STATIC", "", SS_CENTER | SS_CENTERIMAGE);
-        add(FASTER, "BUTTON", "Đọc nhanh hơn", push);
-        add(READ, "BUTTON", "Đọc", push);
-        add(READ_FROM, "BUTTON", "Đọc từ con trỏ", push);
-        add(SAVE, "BUTTON", "Lưu WAV", push);
+        add(FASTER, "BUTTON", "Faster", push);
+        add(INSERT_PAUSE, "BUTTON", "Add pause", push);
+        add(READ, "BUTTON", "Read", push);
+        add(READ_FROM, "BUTTON", "Read from cursor", push);
+        add(SAVE, "BUTTON", "Save WAV", push);
+        add(OPTIONS, "BUTTON", "Settings", push);
+        add(ABOUT_BUTTON, "BUTTON", "About", push);
         add(STATUS, "STATIC", "", SS_CENTERIMAGE | SS_ENDELLIPSIS);
-        add(INSERT_PAUSE, "BUTTON", "Chèn nghỉ", push);
-        add(OPTIONS, "BUTTON", "Tuỳ chọn", push);
         for (label, text, less, value, more) in [
-            (SENTENCE_LABEL, "Nghỉ giữa câu", SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE),
-            (PARAGRAPH_LABEL, "Nghỉ giữa đoạn", PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE),
+            (SENTENCE_LABEL, "Sentence pause", SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE),
+            (PARAGRAPH_LABEL, "Paragraph pause", PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE),
         ] {
             add(label, "STATIC", text, SS_CENTERIMAGE);
-            add(less, "BUTTON", &format!("{text}: ngắn hơn"), push);
+            add(less, "BUTTON", &format!("{text}: shorter"), push);
             add(value, "STATIC", "", SS_CENTER | SS_CENTERIMAGE);
-            add(more, "BUTTON", &format!("{text}: dài hơn"), push);
+            add(more, "BUTTON", &format!("{text}: longer"), push);
         }
         let check = WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX as u32;
-        add(AUTO_UPDATE, "BUTTON", "Tự cập nhật khi có bản mới", check);
-        add(UPDATE_TEXT, "STATIC", "", SS_ENDELLIPSIS);
-        let about = format!(
-            "Hummingbird {VERSION}, miễn phí. Ctrl+Enter: đọc, thêm Shift: đọc từ con trỏ, Esc: dừng.\n\
-             Viết [nghỉ 2s] trong văn bản để nghỉ đúng 2 giây, tối đa 60 giây.\n\
-             Giọng đọc: Chotu TTS và Kokoro-82M. Phát âm: uccharan."
-        );
-        add(ABOUT, "STATIC", &about, 0);
+        add(AUTO_UPDATE, "BUTTON", "Update automatically", check);
+        add(UPDATE_TEXT, "STATIC", "", SS_CENTERIMAGE | SS_ENDELLIPSIS);
+        add(UPDATE_NOW, "BUTTON", "Check now", push);
+        let help = "Ctrl+Enter reads, Ctrl+Shift+Enter reads from the cursor, Esc stops.\n\
+                    Write [pause 2s] in your text for exactly two seconds of silence, up to 60.";
+        add(HELP, "STATIC", help, 0);
+        let title = format!("Hummingbird {VERSION}, free forever");
+        add(ABOUT_TITLE, "STATIC", &title, SS_CENTERIMAGE);
+        let about = "Natural English speech in one tiny file, made for modest PCs too.\n\
+                     Your text never leaves this PC. The internet is only used to look for updates.\n\
+                     Made by Adam Wang (Adam Uses AI). Learn with discernment, work with purpose.\n\
+                     With thanks to Chotu TTS, Kokoro-82M, uccharan and rten.";
+        add(ABOUT, "STATIC", about, 0);
+        for (id, name, _) in LINKS {
+            add(id, "BUTTON", name, push);
+        }
 
         let s = self.settings.borrow();
         let voice = Voice::ALL.iter().position(|v| *v == s.voice);
@@ -373,7 +427,8 @@ impl App {
         CheckDlgButton(self.window, AUTO_UPDATE as i32, s.auto_update as u32);
         if !update::is_available() {
             EnableWindow(self.control(AUTO_UPDATE), 0);
-            self.set_text(UPDATE_TEXT, "Bản thử này chưa nối kênh cập nhật.");
+            EnableWindow(self.control(UPDATE_NOW), 0);
+            self.set_text(UPDATE_TEXT, "Updates start with the first public release.");
         }
         self.show_speed(s.style.speed);
         self.show_pauses(s.pauses);
@@ -384,7 +439,7 @@ impl App {
             (pauses.sentence, SENTENCE_LESS, SENTENCE_TEXT, SENTENCE_MORE),
             (pauses.paragraph, PARAGRAPH_LESS, PARAGRAPH_TEXT, PARAGRAPH_MORE),
         ] {
-            self.set_text(value, &format!("{} giây", tenths(ms / 100, ',')));
+            self.set_text(value, &format!("{} s", tenths(ms / 100)));
             EnableWindow(self.control(less), (ms > 0) as i32);
             EnableWindow(self.control(more), (ms < MAX_USUAL_PAUSE) as i32);
         }
@@ -395,7 +450,7 @@ impl App {
     }
 
     unsafe fn show_speed(&self, speed: f32) {
-        self.set_text(SPEED_TEXT, &format!("{speed:.1}×").replace('.', ","));
+        self.set_text(SPEED_TEXT, &format!("{speed:.1}×"));
         EnableWindow(self.control(SLOWER), (speed > MIN_SPEED) as i32);
         EnableWindow(self.control(FASTER), (speed < MAX_SPEED) as i32);
     }
@@ -413,7 +468,7 @@ impl App {
             let font = match id {
                 EDIT => painter.text_font,
                 STATUS | ABOUT | UPDATE_TEXT | SENTENCE_LABEL | SENTENCE_TEXT | PARAGRAPH_LABEL
-                | PARAGRAPH_TEXT => painter.small_font,
+                | PARAGRAPH_TEXT | HELP => painter.small_font,
                 _ => painter.button_font,
             };
             SendMessageW(self.control(id), WM_SETFONT, font as usize, 1);
@@ -440,95 +495,133 @@ impl App {
         (r.right - r.left, r.bottom - r.top)
     }
 
+    fn panel_height(&self) -> i32 {
+        if self.panel.get() == Panel::Closed {
+            0
+        } else {
+            PANEL_HEIGHT
+        }
+    }
+
     /// The white card around the text, in pixels.
     unsafe fn card(&self) -> RECT {
         let painter = self.painter.borrow();
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(self.window, &mut r);
-        let options = if self.options_open.get() { OPTIONS_HEIGHT } else { 0 };
+        let below = CONTROLS_HEIGHT + self.panel_height();
         RECT {
             left: painter.px(24),
-            top: painter.px(76),
+            top: painter.px(SKY_HEIGHT + 16),
             right: r.right - painter.px(24),
-            bottom: r.bottom - painter.px(160 + options),
+            bottom: r.bottom - painter.px(below),
         }
     }
 
     unsafe fn layout(&self) {
         let card = self.card();
-        let open = self.options_open.get();
+        let panel = self.panel.get();
         let painter = self.painter.borrow();
         let px = |v| painter.px(v);
-        let place = |id, x, y, w, h| {
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            SetWindowPos(self.control(id), null_mut(), x, y, w, h, flags);
-        };
-        place(OPTIONS, card.right - px(92), px(24), px(92), px(32));
-        place(INSERT_PAUSE, card.right - px(92 + 8 + 98), px(24), px(98), px(32));
+        // Control, left, top, width and height in pixels.
+        let mut places: Vec<(usize, i32, i32, i32, i32)> = Vec::new();
+        let mut under = Vec::new();
         let (pad_x, pad_y) = (px(14), px(12));
         // Whole lines only: no half line at the bottom.
         let line = painter.text_line_height;
         let lines = (card.bottom - card.top - 2 * pad_y) / line;
-        place(
-            EDIT,
-            card.left + pad_x,
-            card.top + pad_y,
-            card.right - card.left - pad_x - px(6),
-            lines * line,
-        );
-        let mut x = card.left;
-        let mut y = card.bottom + px(16);
-        for (id, width, gap) in [
-            (VOICE, 154, 20),
-            (NORMAL, 102, 6),
-            (WHISPER, 86, 20),
-            (SLOWER, 34, 0),
-            (SPEED_TEXT, 46, 0),
-            (FASTER, 34, 0),
-        ] {
-            if id == VOICE {
-                // The list sets its own height from the height of its text line.
-                let frame = 2 * GetSystemMetricsForDpi(SM_CYFIXEDFRAME, painter.dpi());
-                let line = (px(34) - frame) as isize;
-                SendMessageW(self.control(id), CB_SETITEMHEIGHT, usize::MAX, line);
-                SendMessageW(self.control(id), CB_SETITEMHEIGHT, 0, px(28) as isize);
+        let width = card.right - card.left - pad_x - px(6);
+        places.push((EDIT, card.left + pad_x, card.top + pad_y, width, lines * line));
+
+        // Controls that belong together share a track. Returns its right end.
+        let mut track = |x: i32, y: i32, height: i32, parts: &[(usize, i32)]| {
+            let gap = px(3);
+            let mut at = x + gap;
+            for (id, width) in parts {
+                places.push((*id, at, y + gap, px(*width), px(height) - 2 * gap));
+                at += px(*width);
             }
-            place(id, x, y, px(width), px(34));
-            x += px(width + gap);
+            under.push(Under::Track([x, y, at + gap, y + px(height)]));
+            at + gap
+        };
+        let voice_row = card.bottom + px(16);
+        let x = card.left + px(150 + 12);
+        let x = track(x, voice_row, 36, &[(NORMAL, 78), (WHISPER, 80)]) + px(12);
+        track(x, voice_row, 36, &[(SLOWER, 32), (SPEED_TEXT, 46), (FASTER, 32)]);
+        let inside = card.left + px(16);
+        let top = card.bottom + px(CONTROLS_HEIGHT);
+        if panel == Panel::Settings {
+            let (label, y) = (px(104), top + px(12));
+            let parts = [(SENTENCE_LESS, 30), (SENTENCE_TEXT, 50), (SENTENCE_MORE, 30)];
+            let x = track(inside + label, y, 34, &parts) + px(28);
+            let parts = [(PARAGRAPH_LESS, 30), (PARAGRAPH_TEXT, 50), (PARAGRAPH_MORE, 30)];
+            track(x + label + px(6), y, 34, &parts);
+            places.push((SENTENCE_LABEL, inside, y, label, px(34)));
+            places.push((PARAGRAPH_LABEL, x, y, label + px(6), px(34)));
         }
-        y += px(34 + 14);
-        place(READ, card.left, y, px(130), px(44));
-        place(READ_FROM, card.left + px(140), y, px(136), px(44));
-        place(SAVE, card.left + px(286), y, px(100), px(44));
-        y += px(44 + 6);
-        place(STATUS, card.left, y, card.right - card.left, px(24));
-        y += px(24 + 14);
-        let mut x = card.left;
-        for (id, width) in [
-            (SENTENCE_LABEL, 98),
-            (SENTENCE_LESS, 30),
-            (SENTENCE_TEXT, 62),
-            (SENTENCE_MORE, 30 + 28),
-            (PARAGRAPH_LABEL, 106),
-            (PARAGRAPH_LESS, 30),
-            (PARAGRAPH_TEXT, 62),
-            (PARAGRAPH_MORE, 30),
-        ] {
-            let gap = if id == SENTENCE_MORE { 28 } else { 0 };
-            place(id, x, y, px(width - gap), px(30));
-            x += px(width);
+
+        places.push((VOICE, card.left, voice_row + px(1), px(150), px(34)));
+        places.push((INSERT_PAUSE, card.right - px(118), voice_row, px(118), px(36)));
+        let y = voice_row + px(36 + 14);
+        places.push((READ, card.left, y, px(122), px(44)));
+        places.push((READ_FROM, card.left + px(130), y, px(150), px(44)));
+        places.push((SAVE, card.left + px(288), y, px(98), px(44)));
+        places.push((ABOUT_BUTTON, card.right - px(66), y + px(4), px(66), px(36)));
+        places.push((OPTIONS, card.right - px(66 + 4 + 82), y + px(4), px(82), px(36)));
+        let y = y + px(44 + 8);
+        places.push((STATUS, card.left, y, card.right - card.left, px(22)));
+
+        let right = card.right - px(16);
+        let width = right - inside;
+        match panel {
+            Panel::Closed => {}
+            Panel::Settings => {
+                let y = top + px(12 + 34 + 12);
+                places.push((AUTO_UPDATE, inside, y, px(156), px(32)));
+                let note = inside + px(168);
+                places.push((UPDATE_TEXT, note, y, right - px(112) - note, px(32)));
+                places.push((UPDATE_NOW, right - px(104), y, px(104), px(32)));
+                places.push((HELP, inside, y + px(32 + 12), width, px(40)));
+            }
+            Panel::About => {
+                places.push((ABOUT_TITLE, inside, top + px(10), width, px(22)));
+                places.push((ABOUT, inside, top + px(35), width, px(74)));
+                for (i, (id, _, _)) in LINKS.iter().enumerate() {
+                    // The first word lines up with the text above.
+                    let x = inside - px(8) + px(82) * i as i32;
+                    places.push((*id, x, top + px(114), px(78), px(32)));
+                }
+            }
         }
-        y += px(30 + 16);
-        place(AUTO_UPDATE, card.left, y, px(220), px(24));
-        let note = card.left + px(230);
-        place(UPDATE_TEXT, note, y + px(4), card.right - note, px(20));
-        place(ABOUT, card.left, y + px(34), card.right - card.left, px(56));
-        for id in IN_OPTIONS {
-            ShowWindow(self.control(id), if open { SW_SHOWNA } else { SW_HIDE });
+        if panel != Panel::Closed {
+            // First, so that the tracks lie on it.
+            let whole = [card.left, top, card.right, top + px(PANEL_BOX)];
+            under.insert(0, Under::Panel(whole));
         }
+        // The list sets its own height from the height of its text line.
+        let frame = 2 * GetSystemMetricsForDpi(SM_CYFIXEDFRAME, painter.dpi());
+        let line = (px(34) - frame) as isize;
+        let row = px(28) as isize;
         drop(painter);
+
+        let mut client: RECT = std::mem::zeroed();
+        GetClientRect(self.window, &mut client);
+        let (width, height) = (client.right, client.bottom);
+        self.painter.borrow_mut().set_scene(width, height, top, under);
+        SendMessageW(self.control(VOICE), CB_SETITEMHEIGHT, usize::MAX, line);
+        SendMessageW(self.control(VOICE), CB_SETITEMHEIGHT, 0, row);
+        for (id, x, y, w, h) in places {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            SetWindowPos(self.control(id), null_mut(), x, y, w, h, flags);
+        }
+        let shown = |open| if open { SW_SHOWNA } else { SW_HIDE };
+        for id in IN_SETTINGS {
+            ShowWindow(self.control(id), shown(panel == Panel::Settings));
+        }
+        for id in IN_ABOUT {
+            ShowWindow(self.control(id), shown(panel == Panel::About));
+        }
         self.update_scroll_bar();
-        InvalidateRect(self.window, null(), 0);
+        RedrawWindow(self.window, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 
     /// Shows the scroll bar only when the text does not fit.
@@ -607,10 +700,9 @@ impl App {
                 let painter = self.painter.borrow();
                 let dc = wparam as HDC;
                 let id = GetDlgCtrlID(lparam as HWND) as usize;
-                let strong = !matches!(id, ABOUT | UPDATE_TEXT);
+                let strong = !matches!(id, ABOUT | UPDATE_TEXT | HELP);
                 SetTextColor(dc, if strong { paint::NAVY } else { paint::GREY });
-                SetBkColor(dc, paint::BACKGROUND);
-                Some(painter.background as LRESULT)
+                Some(painter.see_through(dc, lparam as HWND) as LRESULT)
             }
             WM_CTLCOLOREDIT => {
                 let painter = self.painter.borrow();
@@ -625,8 +717,7 @@ impl App {
                 Some(0)
             }
             WM_GETMINMAXINFO => {
-                let extra = if self.options_open.get() { OPTIONS_HEIGHT } else { 0 };
-                let (x, y) = self.outer_size(MIN_WIDTH, MIN_HEIGHT + extra);
+                let (x, y) = self.outer_size(MIN_WIDTH, MIN_HEIGHT + self.panel_height());
                 (*(lparam as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
                 Some(0)
             }
@@ -747,11 +838,13 @@ impl App {
                     SetFocus(self.control(if less { id + 2 } else { id - 2 }));
                 }
             }
-            OPTIONS => {
-                let open = !self.options_open.get();
-                self.options_open.set(open);
-                self.make_room_for_options(open);
-                self.layout();
+            OPTIONS => self.toggle(Panel::Settings),
+            ABOUT_BUTTON => self.toggle(Panel::About),
+            WEBSITE..=EMAIL => self.open_link(LINKS[id - WEBSITE].2),
+            UPDATE_NOW if self.ready.borrow().is_some() => self.restart(),
+            UPDATE_NOW => {
+                self.asked.set(true);
+                self.look_for_update();
             }
             AUTO_UPDATE => {
                 let on = IsDlgButtonChecked(self.window, AUTO_UPDATE as i32) != 0;
@@ -763,6 +856,7 @@ impl App {
                         ready.discard();
                     }
                     self.set_text(UPDATE_TEXT, "");
+                    self.set_text(UPDATE_NOW, "Check now");
                 }
             }
             _ => {}
@@ -773,7 +867,7 @@ impl App {
     unsafe fn insert_pause(&self) {
         let menu = CreatePopupMenu();
         for (i, length) in PAUSE_MENU.iter().enumerate() {
-            let label = wide(&format!("Nghỉ {} giây", tenths(*length, ',')));
+            let label = wide(&format!("{} s", tenths(*length)));
             AppendMenuW(menu, MF_STRING, i + 1, label.as_ptr());
         }
         let mut r: RECT = std::mem::zeroed();
@@ -782,7 +876,7 @@ impl App {
         let chosen = TrackPopupMenu(menu, flags, r.left, r.bottom, 0, self.window, null());
         DestroyMenu(menu);
         if let Some(length) = (chosen as usize).checked_sub(1).map(|i| PAUSE_MENU[i]) {
-            let mark = wide(&format!(" [nghỉ {}s] ", tenths(length, '.')));
+            let mark = wide(&format!(" [pause {}s] ", tenths(length)));
             let edit = self.control(EDIT);
             // 1: Ctrl+Z takes it out again.
             SendMessageW(edit, EM_REPLACESEL, 1, mark.as_ptr() as isize);
@@ -795,17 +889,61 @@ impl App {
         self.store();
     }
 
-    /// Makes the window taller or shorter by the height of the options.
-    unsafe fn make_room_for_options(&self, open: bool) {
-        if IsZoomed(self.window) != 0 {
-            return;
+    /// Opens a panel in place of any other, or closes it.
+    unsafe fn toggle(&self, panel: Panel) {
+        let before = self.panel.get();
+        let now = if before == panel { Panel::Closed } else { panel };
+        self.panel.set(now);
+        if (before == Panel::Closed) != (now == Panel::Closed) && IsZoomed(self.window) == 0 {
+            self.make_room_for_panel(now != Panel::Closed);
         }
+        self.layout();
+    }
+
+    /// Makes the window taller for the panel, as far as the screen allows, or as
+    /// it was before.
+    unsafe fn make_room_for_panel(&self, open: bool) {
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(self.window, &mut r);
-        let extra = self.painter.borrow().px(OPTIONS_HEIGHT) * if open { 1 } else { -1 };
-        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-        let (width, height) = (r.right - r.left, r.bottom - r.top + extra);
-        SetWindowPos(self.window, null_mut(), 0, 0, width, height, flags);
+        let mut monitor: MONITORINFO = std::mem::zeroed();
+        monitor.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(
+            MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        );
+        let screen = monitor.rcWork;
+        let before = r.bottom - r.top;
+        let height = if open {
+            let wanted = before + self.painter.borrow().px(PANEL_HEIGHT);
+            wanted.min(screen.bottom - screen.top).max(before)
+        } else {
+            before - self.grown.get()
+        };
+        self.grown.set(if open { height - before } else { 0 });
+        let top = if open {
+            r.top.min(screen.bottom - height).max(screen.top.min(r.top))
+        } else {
+            r.top
+        };
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(self.window, null_mut(), r.left, top, r.right - r.left, height, flags);
+    }
+
+    unsafe fn open_link(&self, address: &str) {
+        // Tests must not open a browser.
+        if std::env::var_os("HUMMINGBIRD_SILENT").is_some() {
+            self.set_text(STATUS, address);
+            return;
+        }
+        let (open, address) = (wide("open"), wide(address));
+        ShellExecuteW(
+            self.window,
+            open.as_ptr(),
+            address.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
     }
 
     unsafe fn store(&self) {
@@ -821,7 +959,7 @@ impl App {
             }
             EnableWindow(self.control(id), !busy as i32);
         }
-        self.set_text(READ, if busy { "Dừng" } else { "Đọc" });
+        self.set_text(READ, if busy { "Stop" } else { "Read" });
         InvalidateRect(self.control(READ), null(), 0);
     }
 
@@ -843,10 +981,10 @@ impl App {
         self.store();
         let (voice, style, pauses) = self.manner();
         let text = self.text();
-        let note = if looks_vietnamese(&text) {
-            "Đang đọc. Bản này chỉ đọc đúng tiếng Anh."
+        let note = if looks_foreign(&text) {
+            "Reading. Hummingbird only speaks English well."
         } else {
-            "Đang đọc…"
+            "Reading…"
         };
         let selection = self.selection();
         let from = if from_cursor {
@@ -874,7 +1012,7 @@ impl App {
         let (voice, style, pauses) = self.manner();
         self.from_cursor.set(false);
         self.selection_before.set(None);
-        self.set_text(STATUS, "Đang tạo tệp WAV…");
+        self.set_text(STATUS, "Making the WAV file…");
         self.set_busy(true);
         self.worker.send(Job::Save {
             text: self.text(),
@@ -889,7 +1027,7 @@ impl App {
         let mut buffer = vec![0u16; 32 * 1024];
         let name = wide("Hummingbird.wav");
         buffer[..name.len()].copy_from_slice(&name);
-        let filter = wide("Tệp WAV\0*.wav\0");
+        let filter = wide("WAV file\0*.wav\0");
         let extension = wide("wav");
         let mut dialog: OPENFILENAMEW = std::mem::zeroed();
         dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
@@ -914,9 +1052,9 @@ impl App {
         self.set_text(
             STATUS,
             if moved {
-                "Đã dừng. Bấm “Đọc từ con trỏ” để đọc tiếp câu này."
+                "Stopped. Press “Read from cursor” to go on with this sentence."
             } else {
-                "Đã dừng."
+                "Stopped."
             },
         );
         self.set_busy(false);
@@ -956,17 +1094,17 @@ impl App {
         }
         use worker::News;
         let (text, finished) = match event.news {
-            News::Progress(seconds) => (format!("Đang tạo tệp: {}", duration(seconds)), false),
-            News::Spoken => ("Đã đọc xong.".to_string(), true),
+            News::Progress(seconds) => (format!("Making the file: {}", duration(seconds)), false),
+            News::Spoken => ("Finished.".to_string(), true),
             News::Saved(path, seconds) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                (format!("Đã lưu {name} ({})", duration(seconds)), true)
+                (format!("Saved {name} ({})", duration(seconds)), true)
             }
             News::Nothing if self.from_cursor.get() => {
-                ("Sau con trỏ không còn chữ nào để đọc.".to_string(), true)
+                ("There is nothing to read after the cursor.".to_string(), true)
             }
-            News::Nothing => ("Chưa có chữ nào để đọc.".to_string(), true),
-            News::Failed(e) => (format!("Không làm được: {e}"), true),
+            News::Nothing => ("There is nothing to read yet.".to_string(), true),
+            News::Failed(e) => (format!("That did not work: {e}"), true),
         };
         self.set_text(STATUS, &text);
         if finished {
@@ -975,12 +1113,16 @@ impl App {
     }
 
     unsafe fn look_for_update(&self) {
-        let wanted = self.settings.borrow().auto_update && update::is_available();
-        if !wanted || self.checking.get() || self.ready.borrow().is_some() {
+        let wanted = self.settings.borrow().auto_update || self.asked.get();
+        if !wanted
+            || !update::is_available()
+            || self.checking.get()
+            || self.ready.borrow().is_some()
+        {
             return;
         }
         self.checking.set(true);
-        self.set_text(UPDATE_TEXT, "Đang xem có bản mới không…");
+        self.set_text(UPDATE_TEXT, "Looking for a new version…");
         let window = self.window as isize;
         std::thread::spawn(move || {
             post(window, WM_UPDATE, update::check_and_download());
@@ -989,20 +1131,54 @@ impl App {
 
     unsafe fn update_result(&self, result: UpdateResult) {
         self.checking.set(false);
+        let wanted = self.settings.borrow().auto_update || self.asked.get();
+        self.asked.set(false);
         let text = match result {
-            Ok(Some(ready)) if !self.settings.borrow().auto_update => {
+            Ok(Some(ready)) if !wanted => {
                 ready.discard();
                 String::new()
             }
             Ok(Some(ready)) => {
-                let text = format!("Đã tải bản {}, dùng từ lần mở sau.", ready.version);
+                if !self.busy.get() {
+                    let news = format!(
+                        "Version {} is ready and starts the next time you open Hummingbird.",
+                        ready.version
+                    );
+                    self.set_text(STATUS, &news);
+                }
+                let text = format!("Version {} is ready.", ready.version);
                 *self.ready.borrow_mut() = Some(ready);
+                self.set_text(UPDATE_NOW, "Restart now");
                 text
             }
-            Ok(None) => "Đang dùng bản mới nhất.".to_string(),
-            Err(e) => format!("Chưa cập nhật được: {e}"),
+            Ok(None) => "You have the newest version.".to_string(),
+            Err(e) => format!("Could not update: {e}"),
         };
         self.set_text(UPDATE_TEXT, &text);
+    }
+
+    /// Changes to the downloaded version at once.
+    unsafe fn restart(&self) {
+        let Some(ready) = self.ready.take() else {
+            return;
+        };
+        let started = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| ready.install().map(|()| exe));
+        let exe = match started {
+            Ok(exe) => exe,
+            Err(e) => {
+                self.set_text(UPDATE_TEXT, &format!("Could not update: {e}"));
+                self.set_text(UPDATE_NOW, "Check now");
+                return;
+            }
+        };
+        ShowWindow(self.window, SW_HIDE);
+        self.close();
+        // The new one must not take this one for a second window.
+        CloseHandle(self.only_one);
+        let _ = std::process::Command::new(exe).spawn();
+        DestroyWindow(self.window);
     }
 
     /// Everything that must happen before the program ends.
@@ -1023,31 +1199,7 @@ impl App {
         let mut client: RECT = std::mem::zeroed();
         GetClientRect(self.window, &mut client);
         painter.buffered(dc, &client, |dc| {
-            FillRect(dc, &client, painter.background);
-            let size = painter.px(40);
-            let icon = LoadImageW(
-                GetModuleHandleW(null()),
-                ICON as *const u16,
-                IMAGE_ICON,
-                size,
-                size,
-                0,
-            );
-            let (x, y) = (painter.px(24), painter.px(20));
-            DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
-            DestroyIcon(icon);
-            let line = |top, height, font, colour, text| {
-                let mut r = RECT {
-                    left: painter.px(76),
-                    top: painter.px(top),
-                    right: client.right - painter.px(24 + 198 + 8),
-                    bottom: painter.px(top + height),
-                };
-                painter.text(dc, &mut r, text, font, colour, DT_LEFT);
-            };
-            line(13, 32, painter.title_font, paint::NAVY, TITLE);
-            let about = "Đọc tiếng Anh thành tiếng, không cần mạng";
-            line(43, 20, painter.small_font, paint::GREY, about);
+            painter.draw_scene(dc, &client);
             let border = if self.edit_focused.get() {
                 paint::GOLD
             } else {
@@ -1063,7 +1215,7 @@ impl App {
         let chosen = SendMessageW(list, CB_GETCURSEL, 0, 0);
         let label = Voice::ALL.get(chosen as usize).map_or("", |v| voice_label(*v));
         let focused = GetFocus() == list;
-        self.painter.borrow().voice_box(dc, &area, label, focused);
+        self.painter.borrow().voice_box(list, dc, &area, label, focused);
     }
 
     unsafe fn draw_button(&self, id: usize, draw: &NMCUSTOMDRAW) {
@@ -1073,10 +1225,14 @@ impl App {
         let length = GetWindowTextW(button, buffer.as_mut_ptr(), 64) as usize;
         let name = String::from_utf16_lossy(&buffer[..length]);
         let (look, label) = match id {
-            READ => (Look::Main, name.as_str()),
-            NORMAL | WHISPER if on => (Look::Chosen, name.as_str()),
-            SLOWER | SENTENCE_LESS | PARAGRAPH_LESS => (Look::Plain, "−"),
-            FASTER | SENTENCE_MORE | PARAGRAPH_MORE => (Look::Plain, "+"),
+            READ => (Look::Main(self.busy.get()), name.as_str()),
+            NORMAL | WHISPER => (Look::Segment(on), name.as_str()),
+            SLOWER | SENTENCE_LESS | PARAGRAPH_LESS => (Look::Segment(false), "−"),
+            FASTER | SENTENCE_MORE | PARAGRAPH_MORE => (Look::Segment(false), "+"),
+            INSERT_PAUSE => (Look::Menu, name.as_str()),
+            OPTIONS => (Look::Quiet(self.panel.get() == Panel::Settings), name.as_str()),
+            ABOUT_BUTTON => (Look::Quiet(self.panel.get() == Panel::About), name.as_str()),
+            WEBSITE..=EMAIL => (Look::Quiet(false), name.as_str()),
             AUTO_UPDATE => (Look::Check(on), name.as_str()),
             _ => (Look::Plain, name.as_str()),
         };
@@ -1097,11 +1253,11 @@ fn post<T: Send>(window: isize, message: u32, value: T) {
 
 fn voice_label(voice: Voice) -> &'static str {
     match voice {
-        Voice::Fenrir => "Fenrir (nam)",
-        Voice::Bella => "Bella (nữ)",
-        Voice::Adam => "Adam (nam)",
-        Voice::Michael => "Michael (nam)",
-        Voice::Heart => "Heart (nữ)",
+        Voice::Fenrir => "Fenrir (male)",
+        Voice::Bella => "Bella (female)",
+        Voice::Adam => "Adam (male)",
+        Voice::Michael => "Michael (male)",
+        Voice::Heart => "Heart (female)",
     }
 }
 
@@ -1120,30 +1276,35 @@ fn units_before(text: &str, characters: usize) -> usize {
     text.chars().take(characters).map(char::len_utf16).sum()
 }
 
-/// Tenths as people write them: 5 is "0,5" and 20 is "2".
-fn tenths(value: u32, comma: char) -> String {
+/// Tenths as people write them: 5 is "0.5" and 20 is "2".
+fn tenths(value: u32) -> String {
     match value % 10 {
         0 => format!("{}", value / 10),
-        rest => format!("{}{comma}{rest}", value / 10),
+        rest => format!("{}.{rest}", value / 10),
     }
 }
 
 fn duration(seconds: f32) -> String {
     let all = seconds.round() as u32;
     match (all / 3600, all / 60 % 60, all % 60) {
-        (0, 0, s) => format!("{s} giây"),
-        (0, m, s) => format!("{m} phút {s} giây"),
-        (h, m, _) => format!("{h} giờ {m} phút"),
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, m, _) => format!("{h} h {m} min"),
     }
 }
 
-/// Letters that Vietnamese has and English text practically never does. Pause
-/// marks do not count.
-fn looks_vietnamese(text: &str) -> bool {
-    let vietnamese = |c| matches!(c, 'ă' | 'Ă' | 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | '\u{1ea0}'..='\u{1ef9}');
+/// Letters that English text practically never has: the Vietnamese ones and all
+/// other alphabets, but not signs such as ™. Pause marks do not count.
+fn looks_foreign(text: &str) -> bool {
+    let foreign = |c: char| {
+        matches!(c, 'ă' | 'Ă' | 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư')
+            || c >= '\u{400}'
+                && c.is_alphabetic()
+                && !matches!(c, '\u{2000}'..='\u{2fff}' | '\u{fb00}'..='\u{fb06}')
+    };
     pieces(text, Pauses::default())
         .iter()
-        .any(|p| matches!(p, Piece::Speech(s) if s.chars().any(vietnamese)))
+        .any(|p| matches!(p, Piece::Speech(s) if s.chars().any(foreign)))
 }
 
 #[cfg(test)]
@@ -1151,10 +1312,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vietnamese_is_noticed_and_english_is_not() {
-        assert!(looks_vietnamese("Xin chào bạn"));
-        assert!(!looks_vietnamese("Wait. [nghỉ 2s] Go on."));
-        assert!(!looks_vietnamese("A café, naïve “quotes” and 5 °C"));
+    fn other_languages_are_noticed_and_english_is_not() {
+        assert!(looks_foreign("Xin chào bạn"));
+        assert!(looks_foreign("Привет"));
+        assert!(!looks_foreign("Eﬃcient ﬁles™ at 300 K"));
+        assert!(!looks_foreign("Wait. [nghỉ 2s] Go on."));
+        assert!(!looks_foreign("A café, naïve “quotes” and 5 °C"));
     }
 
     #[test]
@@ -1169,9 +1332,9 @@ mod tests {
 
     #[test]
     fn durations_read_well() {
-        assert_eq!(duration(2.6), "3 giây");
-        assert_eq!(duration(80.0), "1 phút 20 giây");
-        assert_eq!(duration(7500.0), "2 giờ 5 phút");
-        assert_eq!((tenths(5, ','), tenths(20, '.')), ("0,5".into(), "2".into()));
+        assert_eq!(duration(2.6), "3 s");
+        assert_eq!(duration(80.0), "1 min 20 s");
+        assert_eq!(duration(7500.0), "2 h 5 min");
+        assert_eq!((tenths(5), tenths(20)), ("0.5".into(), "2".into()));
     }
 }

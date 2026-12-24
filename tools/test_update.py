@@ -13,13 +13,21 @@ import threading
 import time
 from pathlib import Path
 
+TEXT = "My own text stays, “quotes” 😀 too.\r\nSecond line."
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 8765
 
 
+def u_click(app, control):
+    """Presses without waiting: the window goes away."""
+    from hidden_window import BM_CLICK, u
+
+    u.PostMessageW(app.item(control), BM_CLICK, 0, None)
+
+
 def case(name, folder):
     """Runs in its own process, because a desktop belongs to a thread."""
-    from hidden_window import AUTO_UPDATE, BELLA, EDIT, FASTER, SPEED_TEXT, UPDATE_TEXT, App, ABOUT
+    from hidden_window import AUTO_UPDATE, BELLA, EDIT, FASTER, OPTIONS, READ, SPEED_TEXT, UPDATE_NOW, UPDATE_TEXT, App, ABOUT_TITLE
 
     exe, data = folder / "Hummingbird.exe", folder / "data"
     old = exe.read_bytes()
@@ -28,18 +36,37 @@ def case(name, folder):
         data.mkdir()
         (data / "settings.txt").write_text("auto_update=0\n")
     with App(exe, data) as app:
-        app.type("My own text stays.")
+        app.type(TEXT)
         app.choose_voice(BELLA)
         app.click(FASTER)
-        assert "1.0.0" in app.text(ABOUT)
+        assert "1.0.0" in app.text(ABOUT_TITLE)
+        if name == "restart":
+            # Asks by hand, with updating switched off, and changes at once.
+            app.click(OPTIONS)
+            app.click(AUTO_UPDATE)
+            app.click(UPDATE_NOW)
+            app.wait_text(UPDATE_NOW, "Restart now", 20)
+            app.click(READ)
+            u_click(app, UPDATE_NOW)
+            app.follow()
+            assert "1.0.1" in app.text(ABOUT_TITLE) and app.text(EDIT) == TEXT
+            assert app.voice() == BELLA and not app.checked(AUTO_UPDATE)
+            app.wait_text(READ, "Read", 1)
+            end = time.time() + 10
+            while beside() != ["Hummingbird.exe"] and time.time() < end:
+                time.sleep(0.2)
+            assert exe.read_bytes() != old and beside() == ["Hummingbird.exe"], beside()
+            app.close()
+            assert (data / "text.txt").read_bytes().decode("utf8") == TEXT
+            return
         if name == "good":
-            app.wait_text(UPDATE_TEXT, "Đã tải bản 1.0.1", 20)
+            app.wait_text(UPDATE_TEXT, "Version 1.0.1 is ready", 20)
             assert exe.read_bytes() == old, "swapped before closing"
         elif name == "off":
             time.sleep(14)
             assert not app.checked(AUTO_UPDATE) and app.text(UPDATE_TEXT) == ""
         elif name == "older":
-            app.wait_text(UPDATE_TEXT, "bản mới nhất", 20)
+            app.wait_text(UPDATE_TEXT, "newest version", 20)
         elif name == "bad-signature":
             app.wait_text(UPDATE_TEXT, "signature is wrong", 20)
         elif name == "bad-file":
@@ -49,12 +76,20 @@ def case(name, folder):
         assert exe.read_bytes() == old and beside() == ["Hummingbird.exe"], beside()
         return
     assert exe.read_bytes() != old and beside() == ["Hummingbird.exe", "Hummingbird.exe.old"], beside()
+    kept = {name: (data / name).read_bytes() for name in ("settings.txt", "text.txt")}
+    assert kept["text.txt"].decode("utf8") == TEXT
     with App(exe, data) as app:
-        assert "1.0.1" in app.text(ABOUT)
-        assert app.text(EDIT) == "My own text stays."
-        assert app.voice() == BELLA and app.text(SPEED_TEXT) == "1,1×"
+        assert "1.0.1" in app.text(ABOUT_TITLE)
+        assert app.text(EDIT) == TEXT
+        assert app.voice() == BELLA and app.text(SPEED_TEXT) == "1.1×"
         assert beside() == ["Hummingbird.exe"], beside()
         app.close()
+    # The new version changed nothing but its own number, and kept a copy.
+    after = (data / "settings.txt").read_bytes()
+    assert after == kept["settings.txt"].replace(b"version=1.0.0", b"version=1.0.1") != kept["settings.txt"]
+    for file, content in kept.items():
+        assert (data / "backup" / file).read_bytes() == content, file
+    assert (data / "text.txt").read_bytes() == kept["text.txt"]
 
 
 def main():
@@ -76,7 +111,7 @@ def main():
     cargo("--example", "sign_update")
     public = tool("--new-key", work / "throwaway.key").strip()
     tool("--new-key", work / "stranger.key")
-    cases = ["good", "off", "older", "bad-signature", "bad-file"]
+    cases = ["good", "restart", "off", "older", "bad-signature", "bad-file"]
     # The feed address is part of the exe, so the cases differ by port.
     new = site / "Hummingbird-1.0.1.exe"
     build = lambda version, port: cargo(

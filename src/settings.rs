@@ -2,6 +2,7 @@
 
 use crate::engine::{Style, Voice, MAX_SPEED, MIN_SPEED};
 use crate::text::Pauses;
+use crate::VERSION;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub const MAX_USUAL_PAUSE: u32 = 3_000;
 const SETTINGS_FILE: &str = "settings.txt";
 const TEXT_FILE: &str = "text.txt";
+const BACKUP_FOLDER: &str = "backup";
 const FIRST_TEXT: &str =
     "Hello! I am Hummingbird. Type or paste some English text here, and I will read it aloud.";
 
@@ -62,7 +64,7 @@ impl Settings {
 
     fn format(&self) -> String {
         format!(
-            "voice={}\nwhisper={}\nspeed={:.1}\nsentence_pause={}\nparagraph_pause={}\n\
+            "version={VERSION}\nvoice={}\nwhisper={}\nspeed={:.1}\nsentence_pause={}\nparagraph_pause={}\n\
              auto_update={}\n",
             self.voice.key(),
             self.style.whisper as u8,
@@ -82,14 +84,49 @@ pub fn folder() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Hummingbird")
 }
 
-pub fn load(folder: &Path) -> (Settings, String) {
-    let settings = fs::read(folder.join(SETTINGS_FILE))
-        .map(|b| Settings::parse(&String::from_utf8_lossy(&b)))
-        .unwrap_or_default();
-    let text = fs::read(folder.join(TEXT_FILE))
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_else(|_| FIRST_TEXT.to_string());
-    (settings, text)
+/// Reads the settings and the last text. An error means that they are there but
+/// cannot be read now: going on would replace them.
+pub fn load(folder: &Path) -> io::Result<(Settings, String)> {
+    let settings = read(&folder.join(SETTINGS_FILE))?;
+    let text = read(&folder.join(TEXT_FILE))?;
+    if let Some(settings) = &settings {
+        let version = settings.lines().find_map(|l| l.strip_prefix("version="));
+        if version.map(str::trim) != Some(VERSION) {
+            back_up(folder)?;
+        }
+    }
+    Ok((
+        settings.map_or_else(Settings::default, |s| Settings::parse(&s)),
+        text.unwrap_or_else(|| FIRST_TEXT.to_string()),
+    ))
+}
+
+/// The first start of another version keeps a copy of everything as it was.
+fn back_up(folder: &Path) -> io::Result<()> {
+    let backup = folder.join(BACKUP_FOLDER);
+    fs::create_dir_all(&backup)?;
+    for name in [SETTINGS_FILE, TEXT_FILE] {
+        match fs::copy(folder.join(name), backup.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `None` when there is no such file. Virus scanners hold files for a moment,
+/// most of all after an update, so other errors get some more tries.
+fn read(path: &Path) -> io::Result<Option<String>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries == 20 => return Err(e),
+            Err(_) => tries += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 pub fn save(folder: &Path, settings: &Settings, text: &str) -> io::Result<()> {
@@ -112,7 +149,8 @@ mod tests {
     #[test]
     fn saved_settings_and_text_come_back() {
         let dir = std::env::temp_dir().join(format!("hummingbird-test-{}", std::process::id()));
-        assert_eq!(load(&dir), (Settings::default(), FIRST_TEXT.to_string()));
+        let first = (Settings::default(), FIRST_TEXT.to_string());
+        assert_eq!(load(&dir).unwrap(), first);
         let settings = Settings {
             voice: Voice::Heart,
             style: Style {
@@ -126,7 +164,29 @@ mod tests {
             auto_update: false,
         };
         save(&dir, &settings, "Line one\r\nLine “two”").unwrap();
-        assert_eq!(load(&dir), (settings, "Line one\r\nLine “two”".to_string()));
+        let expected = (settings, "Line one\r\nLine “two”".to_string());
+        assert_eq!(load(&dir).unwrap(), expected);
+        assert!(!dir.join(BACKUP_FOLDER).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn another_version_keeps_a_copy_and_unreadable_files_stop_it() {
+        let dir = std::env::temp_dir().join(format!("hummingbird-old-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let old = "version=0.0.1\nvoice=heart\n";
+        fs::write(dir.join(SETTINGS_FILE), old).unwrap();
+        fs::write(dir.join(TEXT_FILE), "My text").unwrap();
+        let (settings, text) = load(&dir).unwrap();
+        assert_eq!((settings.voice, text.as_str()), (Voice::Heart, "My text"));
+        save(&dir, &settings, "Newer text").unwrap();
+        load(&dir).unwrap();
+        let backup = |name| fs::read_to_string(dir.join(BACKUP_FOLDER).join(name)).unwrap();
+        assert_eq!((backup(SETTINGS_FILE), backup(TEXT_FILE)), (old.into(), "My text".into()));
+        // A folder in place of the file: there, but not readable.
+        fs::remove_file(dir.join(TEXT_FILE)).unwrap();
+        fs::create_dir(dir.join(TEXT_FILE)).unwrap();
+        assert!(load(&dir).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
