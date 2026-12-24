@@ -1,7 +1,7 @@
-# Hummingbird: plan and handover
+# Hummingbird: how it is made and why
 
 A tiny, offline English text-to-speech app for Windows. Free forever: no licence
-code, no ads, no account. Separate from Adam TTS.
+code, no ads, no account.
 
 ## Decided by the owner (2026-12-23)
 
@@ -12,11 +12,8 @@ code, no ads, no account. Separate from Adam TTS.
   `KingNish/Chotu-TTS-v0.3` (Apache-2.0).
 - Two ways of reading: Normal and Whisper, plus a speed control. Other moods were tried and rejected by ear; do not add them
   and do not advertise "expression".
-- English only in 1.0. The Vietnamese Chotu voice found online has an unknown
-  owner and must never be shipped.
+- English only. Only voices whose origin and licence are known may be shipped.
 - Updates itself, keeps settings and text.
-- Build a trial on the owner's machine first. NOTHING PUBLIC (no public
-  repository, no release) until the owner has tried it and says yes.
 
 ## Engine facts
 
@@ -65,15 +62,15 @@ code, no ads, no account. Separate from Adam TTS.
     itself drift away from its own result later in the sentence.
 - Window: plain Win32 through `windows-sys`, native edit box and owner-drawn
   native buttons (keyboard and screen readers keep working), GDI+ for smooth
-  shapes. Clean, light background, navy #1B2747 and gold #D89B2B, Vietnamese
-  visible text, details behind a small button. One window only (single instance).
+  shapes. Clean, light background, navy #1B2747 and gold #D89B2B, details
+  behind a small button. One window only (single instance).
 - Sound: waveOut, playing while it is still being made. Save as WAV.
 - Update: WinHTTP + BCrypt SHA-256 + ed25519 signature over version, size and
   hash. Look 10 s after start and every 6 h, download beside the exe, swap on
   close or with "Restart now", with the old exe kept until the next start. Can be
   switched off. The feed is `update.txt` of the newest GitHub release; the public
   key is given at build time and without it updating is off.
-  For the trial, test with a throwaway key and a local feed.
+  Tests use a throwaway key and a feed on the same computer.
 - Settings and the last text live in %APPDATA%\Hummingbird, never touched by updates.
   HUMMINGBIRD_DATA overrides the folder for tests.
 - Command line for tests: `--say TEXT --out FILE [--voice heart] [--whisper] [--speed N]`.
@@ -81,46 +78,23 @@ code, no ads, no account. Separate from Adam TTS.
 ## Commands
 
 - Work: `cargo build --profile quick` and `cargo test --profile quick` (seconds).
-  Trial exe: `cargo build --release` (minutes), then copy it to `ban-thu\`.
+  The real exe: `cargo build --release` (minutes).
 - Window: `python tools/test_window.py target/quick/Hummingbird.exe FOLDER`.
 - Updating: `python tools/test_update.py FOLDER`.
 - Engine: `cargo run --profile quick --example compare -- REFERENCE.f32 TEXT`.
-- Release: raise the version in Cargo.toml, commit, push, then
+- Release: raise the version in Cargo.toml, describe it in CHANGELOG.md, commit, push, then
   `python tools/release.py KEY_FILE --publish`. Without `--publish` it only makes
-  the files. `examples/sign_update.rs` makes keys.
+  the files. Always use the same key: programs trust no other. It must never be in
+  the repository.
 - Pictures: `python tools/make_art.py` (window), `python tools/make_banner.py`.
-
-## Before anything is public
-
-- A real signing key made with the owner; never in the repository.
-- Prove an upgrade 1.0.0 -> 1.0.1 on the real channel.
-- Commits use the GitHub noreply address for author and committer.
-
-## Order of work for the trial
-
-1. Engine. Prove its sound matches onnxruntime: reference
-   `D:\ChickenTTS-rs\bench\chotu\ra\ref0.f32` (float32, 24 kHz, 68700 samples,
-   first text in `tests/pronunciation.json`, Michael, no style), made by `ref.py`
-   there with the Python in `moi-truong`.
-2. Normal and Whisper, speed, sentence splitting, WAV, test command line.
-3. Window, playback, single instance, icon.
-4. Self-update with a throwaway key and a local feed: a real 1.0.0 to 1.0.1 swap
-   that keeps settings and text; bad signature refused; older version refused;
-   nothing fetched when switched off.
-5. Tests, a screenshot looked at, measured size, start time, first sound, speed.
-
-Done: one exe in `ban-thu\` (gitignored), checks reported with real numbers, work
-committed and pushed to the private repository.
 
 ## Rules while working
 
 - Libraries approved by the owner: running the model, English pronunciation, the
   Windows interface, signature checking. Ask before any other; explain a
   build-only one for the icon.
-- Never open the app on the owner's desktop in tests: use an invisible desktop as
-  `D:\ChickenTTS-rs\bench\hidden.py` does, capture with PrintWindow, stay silent.
-  Stop only programs you started.
-- Do not change Adam TTS (`D:\ChickenTTS-rs`, `D:\ChickenTTS-nghe-thu`) or its keys.
+- Never open the app on a desktop that somebody is using: `tools/hidden_window.py`
+  runs it on an invisible one, silently. Stop only programs you started.
 - Check author and committer before each push.
 
 ## The owner's wishes of 2026-12-24

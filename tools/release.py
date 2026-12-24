@@ -33,6 +33,10 @@ def main():
         sys.exit("the key must not lie where git sees it")
     version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (ROOT / "Cargo.toml").read_text(encoding="utf8"), re.M)[1]
     tag = f"v{version}"
+    log = (ROOT / "CHANGELOG.md").read_text(encoding="utf8")
+    notes = re.search(rf"^## {re.escape(version)}\b[^\n]*\n(.*?)(?=^## |\Z)", log, re.M | re.S)
+    if not notes:
+        sys.exit(f"describe {version} in CHANGELOG.md first")
     if publish:
         if run("git", "status", "--porcelain"):
             sys.exit("commit your changes first")
@@ -60,7 +64,9 @@ def main():
     update.write_text(run(signer, key, version, exe, url) + "\n", encoding="utf8", newline="\n")
     print(f"{version}: {len(data) / 1e6:.2f} MB in {DIST}")
     if publish:
-        run("gh", "release", "create", tag, exe, update, "-R", REPOSITORY, "--title", f"Hummingbird {version}", "--generate-notes")
+        papers = [ROOT / name for name in ("LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt")]
+        run("gh", "release", "create", tag, exe, update, *papers, "-R", REPOSITORY, "--target", "main",
+            "--title", f"Hummingbird {version}", "--notes", notes[1].strip())
         got = urllib.request.urlopen(feed, timeout=30).read()
         assert got == update.read_bytes(), "the public feed is not the new one yet"
         print("published:", f"https://github.com/{REPOSITORY}/releases/tag/{tag}")

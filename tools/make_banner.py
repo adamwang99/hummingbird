@@ -3,6 +3,8 @@
 The size suits GitHub's social preview. The numbers were measured (see
 docs/MARKETING.md); measure again before changing them.
 """
+import base64
+
 from make_art import BIRD, FLOWERS, ROOT, pixels, svg
 
 FACTS = [("9.5 MB", "one file, no installer"), ("35×", "real time on one CPU core"), ("50 MB", "of memory is enough to read"), ("100%", "on your PC, no cloud")]
@@ -18,12 +20,15 @@ def fact(i, number, words):
     )
 
 
+LOGO = base64.b64encode((ROOT / "docs" / "images" / "adam-logo.png").read_bytes()).decode()
+
 BANNER = (
     '<linearGradient id="sky" x1="0" y1="0" x2="1" y2=".25"><stop offset="0" stop-color="#16213f"/><stop offset=".42" stop-color="#3e3468"/>'
     '<stop offset=".72" stop-color="#c4686e"/><stop offset="1" stop-color="#fabe68"/></linearGradient>'
     '<radialGradient id="sun" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffe7b0" stop-opacity=".75"/><stop offset="1" stop-color="#ffe7b0" stop-opacity="0"/></radialGradient>'
     '<rect width="1280" height="640" fill="url(#sky)"/><circle cx="850" cy="230" r="330" fill="url(#sun)"/>'
     + f'<g transform="translate(944 -14) scale(.82)">{FLOWERS}</g><g transform="translate(556 -4) scale(.84)">{BIRD}</g>'
+    + f'<image x="64" y="26" width="62" height="62" href="data:image/png;base64,{LOGO}"/>'
     + f'<text x="60" y="176" {FONT} font-size="78" font-weight="700" fill="#fff">Hummingbird</text>'
     + f'<text x="64" y="232" {FONT} font-size="33" font-weight="600" fill="#f7dfc4">Your words take flight.</text>'
     + f'<text x="64" y="296" {FONT} font-size="24" fill="#fff">Natural English speech for Windows,</text>'

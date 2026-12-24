@@ -149,11 +149,14 @@ class App:
         while not dialog and time.time() < end:
             dialog = u.FindWindowW("#32770", None)
             time.sleep(0.1)
-        time.sleep(1)
-        box = dialog
-        for name in ("DUIViewWndClassName", "DirectUIHWND", "FloatNotifySink", "ComboBox", "Edit"):
-            box = u.FindWindowExW(box, None, name, None)
-            assert box, f"the save dialog has no {name}"
+        box, end = None, time.time() + 15
+        while not box and time.time() < end:
+            # The dialog fills itself bit by bit.
+            time.sleep(0.5)
+            box = dialog
+            for name in ("DUIViewWndClassName", "DirectUIHWND", "FloatNotifySink", "ComboBox", "Edit"):
+                box = box and u.FindWindowExW(box, None, name, None)
+        assert box, "the save dialog has no place for the name"
         name = ctypes.create_unicode_buffer(str(path))
         u.SendMessageW(box, WM_SETTEXT, 0, ctypes.cast(name, ctypes.c_void_p))
         u.PostMessageW(u.GetDlgItem(dialog, 1), BM_CLICK, 0, None)
